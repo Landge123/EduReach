@@ -18,6 +18,18 @@ api.interceptors.request.use((config) => {
   return config
 })
 
+api.interceptors.response.use(response => response, error => {
+  if (axios.isAxiosError(error) && error.response?.status === 401 &&
+      error.config?.url !== '/api/v1/auth/login') {
+    const token = getStoredToken()
+    if (token && error.config?.headers.Authorization === 'Bearer ' + token) {
+      clearToken()
+      window.dispatchEvent(new Event('edureach:expired'))
+    }
+  }
+  return Promise.reject(error)
+})
+
 export interface AuthUser {
   id: string
   email: string
@@ -76,7 +88,10 @@ export function getApiError(error: unknown): string {
     }
 
     if (!error.response) {
-      return 'Cannot connect to EduReach. Check that the backend is running.'
+      if (error.code === 'ERR_CANCELED') return 'Request cancelled.'
+      const read = error.config?.method === 'get'
+      const reason = error.code === 'ECONNABORTED' ? 'Request timed out.' : 'Connection interrupted.'
+      return reason + (read ? ' Refresh to load the latest data.' : ' Check the current status before submitting again.')
     }
 
     return error.message || 'The request could not be completed.'

@@ -1,5 +1,7 @@
 ﻿from uuid import UUID
 
+import httpx
+from app.integrations.messaging.whatsapp.msg91.templates import normalize_sender, fetch_templates
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -8,6 +10,7 @@ from app.core.config import settings
 from app.core.credential_encryption import (
     CredentialEncryptionError,
     encrypt_provider_credentials,
+    decrypt_provider_credentials,
 )
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
@@ -79,13 +82,35 @@ def prepare_provider_config(provider_key: str, config: dict) -> dict:
     try:
         return encrypt_provider_credentials({
             "authkey": authkey.strip(),
-            "integrated_number": integrated_number.strip(),
+            "integrated_number": normalize_sender(integrated_number),
         })
     except CredentialEncryptionError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Provider credential encryption is not configured correctly.",
         ) from exc
+    except ValueError as exc:
+        raise HTTPException(422, "Enter a valid WhatsApp sender with its country code.") from exc
+
+
+def account_templates(account: ProviderAccount):
+    if not account.is_active or account.provider_key != "msg91":
+        raise HTTPException(400, "Select an active MSG91 account.")
+    try:
+        return fetch_templates(decrypt_provider_credentials(account.config))
+    except (CredentialEncryptionError, ValueError, KeyError, TypeError, httpx.HTTPError):
+        raise HTTPException(502, "Could not load MSG91 templates. Check the sender and Authkey, then retry.") from None
+
+
+@router.get("/{account_id}/templates")
+def list_templates(account_id: UUID, db: Session = Depends(get_db),
+                   current_user=Depends(get_current_user)):
+    account = db.scalar(select(ProviderAccount).where(
+        ProviderAccount.id == account_id, ProviderAccount.user_id == current_user.id,
+    ))
+    if account is None:
+        raise HTTPException(404, "Provider account not found.")
+    return account_templates(account)
 
 
 def reject_production_mock(provider_key: str) -> None:

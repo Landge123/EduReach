@@ -1881,3 +1881,44 @@ def test_launch_rejects_late_recipient(db_session, recipient_resources, client, 
     assert get_delivery(db_session, cid, other.id) is None
     preview = client.get(f"/api/v1/campaigns/{cid}/recipients/preview", headers=auth_headers)
     assert preview.json()["eligible_count"] == 1
+
+
+def test_retry_only_confirmed_rejections(client, db_session, auth_headers, recipient_resources, monkeypatch):
+    from app.models.campaign import Campaign
+    from app.models.delivery import Delivery
+    queued = []
+    monkeypatch.setattr("app.api.v1.campaigns.send_campaign.delay", queued.append)
+    monkeypatch.setattr("app.api.v1.provider_accounts.fetch_templates",
+                        lambda _: [{"name": "markating", "language": "en"}])
+    provider = recipient_resources["campaign"]["provider_account_id"]
+    templates = client.get(f"/api/v1/provider-accounts/{provider}/templates", headers=auth_headers)
+    assert templates.json() == [{"name": "markating", "language": "en"}]
+    assert client.get(f"/api/v1/provider-accounts/{uuid.uuid4()}/templates", headers=auth_headers).status_code == 404
+    cid = recipient_resources["campaign"]["id"]
+    base = f"/api/v1/campaigns/{cid}"
+    assert client.post(base + "/dispatch-now", headers=auth_headers).status_code == 200
+    queued.clear()
+    campaign = db_session.get(Campaign, uuid.UUID(cid))
+    campaign.status = "failed"
+    delivery = db_session.query(Delivery).filter_by(campaign_id=campaign.id).one()
+    delivery.status = "unknown"
+    delivery.attempt_count = 1
+    delivery.error_message = "MSG91 returned HTTP 404."
+    db_session.commit()
+    assert client.get(base + "/retry-preview", headers=auth_headers).status_code == 409
+    delivery.status = "failed"
+    delivery.provider_message_id = "accepted"
+    db_session.commit()
+    assert client.get(base + "/retry-preview", headers=auth_headers).status_code == 409
+    delivery.provider_message_id = None
+    db_session.commit()
+    plan = client.get(base + "/retry-preview", headers=auth_headers).json()
+    assert plan["count"] == 1 and not queued
+    data = dict(confirm=True, revision=plan["revision"], template_name="marketing", template_language="en")
+    assert client.post(base + "/retry-failed", headers=auth_headers, json=data).status_code == 409
+    data["template_name"] = "markating"
+    assert client.post(base + "/retry-failed", headers=auth_headers, json=data).status_code == 200
+    assert client.post(base + "/retry-failed", headers=auth_headers, json=data).status_code == 409
+    assert queued == [cid]
+    db_session.refresh(delivery)
+    assert delivery.status == "pending" and delivery.attempt_count == 1

@@ -461,7 +461,7 @@ export default function IntegrationsPage() {
               </label>
 
               <label>
-                Connected WhatsApp Integrated Number
+                WhatsApp sender number
                 <input
                   type="text"
                   required
@@ -480,6 +480,7 @@ export default function IntegrationsPage() {
                 />
               </label>
 
+              <p className="form-hint">We add 91 to 10-digit Indian mobile numbers. For other countries, include + and the country code.</p>
               <div className="integration-security-note">
                 <ShieldCheck size={18} />
                 <span>

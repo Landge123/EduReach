@@ -1,5 +1,11 @@
 
 from uuid import UUID
+from hashlib import sha256
+from app.models.delivery import Delivery
+from app.models.provider_account import ProviderAccount
+from app.models.channel import Channel
+from app.api.v1.provider_accounts import account_templates
+from app.core.config import settings
 from typing import Literal
 from sqlalchemy import select
 from app.models.campaign import Campaign
@@ -375,3 +381,81 @@ def dispatch_campaign(
         "task_id": task.id,
         "message": "Campaign delivery has been queued.",
     }
+
+
+class RetryRequest(BaseModel):
+    revision: str
+    template_name: str
+    template_language: str
+    confirm: Literal[True]
+
+
+def _retry_plan(db, campaign_id, user_id, *, lock=False):
+    query = select(Campaign).where(Campaign.id == campaign_id, Campaign.created_by == user_id)
+    campaign = db.scalar(query.with_for_update() if lock else query)
+    if not campaign:
+        raise HTTPException(404, "Campaign not found.")
+    if campaign.status != "failed" or not campaign.audience_frozen:
+        raise HTTPException(409, "Refresh campaigns. Only failed, previously dispatched campaigns can be retried.")
+    account = db.scalar(select(ProviderAccount).join(Channel).where(
+        ProviderAccount.id == campaign.provider_account_id, ProviderAccount.user_id == user_id,
+        Channel.id == campaign.channel_id, Channel.user_id == user_id, Channel.is_active.is_(True),
+    ))
+    if not account:
+        raise HTTPException(409, "Check the sender account and active channel.")
+    deliveries = select(Delivery).where(Delivery.campaign_id == campaign.id).order_by(Delivery.id)
+    records = db.scalars(deliveries.with_for_update() if lock else deliveries).all()
+    eligible = get_campaign_recipient_eligibility(db, campaign, frozen_only=True)
+    phones = {item["contact_id"]: item["phone_number"] for item in eligible["eligible"]}
+    # Only definite rejections. Never retry accepted, uncertain or reported messages.
+    rejected = [d for d in records if d.status == "failed"
+                and d.provider_message_id is None and d.sent_at is None
+                and not d.provider_response and not d.report_status
+                and d.error_message in {f"MSG91 returned HTTP {code}." for code in (400, 401, 403, 404, 422)}
+                and d.attempt_count < settings.DELIVERY_MAX_ATTEMPTS]
+    targets = [d for d in rejected if str(d.contact_id) in phones]
+    if not targets:
+        raise HTTPException(409, "No safe retries. Check delivery analytics, consent and attempt limits.")
+    options = account_templates(account)
+    if len(rejected) != len(records) or campaign.template_components:
+        options = [t for t in options if t["name"] == campaign.template_name
+                   and t["language"] == campaign.template_language]
+    if not options:
+        raise HTTPException(409, "No matching approved template for this sender.")
+    revision = sha256(str(campaign.updated_at).encode())
+    for d in targets:
+        revision.update(f"{d.id}:{d.attempt_count}:{phones[str(d.contact_id)]}".encode())
+    return campaign, targets, {
+        "count": len(targets), "revision": revision.hexdigest(), "templates": options,
+        "errors": sorted({d.error_message for d in targets}),
+    }
+
+
+@router.get("/{campaign_id}/retry-preview")
+def retry_preview(campaign_id: UUID, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    return _retry_plan(db, campaign_id, current_user.id)[2]
+
+
+@router.post("/{campaign_id}/retry-failed")
+def retry_failed(campaign_id: UUID, payload: RetryRequest, db: Session = Depends(get_db),
+                 current_user=Depends(get_current_user)):
+    campaign, targets, plan = _retry_plan(db, campaign_id, current_user.id, lock=True)
+    if plan["revision"] != payload.revision:
+        raise HTTPException(409, "Recipients or campaign changed. Review the retry again.")
+    if {"name": payload.template_name, "language": payload.template_language} not in plan["templates"]:
+        raise HTTPException(409, "Choose an approved template and language.")
+    campaign.template_name = payload.template_name
+    campaign.template_language = payload.template_language
+    campaign.status = "running"
+    campaign.updated_at = datetime.now(timezone.utc)
+    campaign.pause_reason = None
+    for delivery in targets:
+        delivery.status = "pending"
+        delivery.error_message = None
+        delivery.next_attempt_at = None
+    db.commit()
+    try:
+        send_campaign.delay(str(campaign_id))
+    except Exception:
+        return {"message": "Retry saved. Automatic reconciliation will queue it. Do not resubmit."}
+    return {"message": f"Queued {len(targets)} previously rejected deliveries. Check analytics for outcomes."}

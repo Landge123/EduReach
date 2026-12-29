@@ -89,6 +89,45 @@ function statusClass(status: string) {
   return `campaign-status campaign-status-${status.toLowerCase()}`
 }
 
+interface Template { name: string; language: string }
+interface RetryPlan {
+  count: number
+  revision: string
+  errors: string[]
+  templates: Template[]
+}
+
+function TemplatePicker({ accountId, choose }: {
+  accountId: string
+  choose: (template: Template) => void
+}) {
+  const [options, setOptions] = useState<Template[]>([])
+  const [message, setMessage] = useState('Loading approved templates...')
+  const [reload, setReload] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
+    api.get<Template[]>('/api/v1/provider-accounts/' + accountId + '/templates', { signal: controller.signal })
+      .then(({ data }) => {
+        if (controller.signal.aborted) return
+        setOptions(data)
+        setMessage(data.length ? '' : 'No approved templates found on this sender.')
+      })
+      .catch(err => { if (!controller.signal.aborted) setMessage(getApiError(err)) })
+    return () => controller.abort()
+  }, [accountId, reload])
+  return <div>
+    <label>Approved WhatsApp template *
+      <select required defaultValue="" onChange={event => choose(options[Number(event.target.value)])}>
+        <option value="" disabled>Select template and language</option>
+        {options.map((t, i) => <option key={i} value={i}>{t.name} ({t.language})</option>)}
+      </select>
+    </label>
+    {message && <p role="status">{message}</p>}
+    {!options.length && !message.startsWith('Loading') && <button type="button" className="secondary-button"
+      onClick={() => { setMessage('Loading approved templates...'); setReload(n => n + 1) }}>Reload templates</button>}
+  </div>
+}
+
 export default function CampaignsPage() {
   const [campaigns, setCampaigns] = useState<Campaign[]>([])
   const [lists, setLists] = useState<ContactList[]>([])
@@ -98,6 +137,8 @@ export default function CampaignsPage() {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [retry, setRetry] = useState<{ campaign: Campaign; plan: RetryPlan; index: string } | null>(null)
+  const [refreshError, setRefreshError] = useState('')
   const [search, setSearch] = useState('')
   const [showForm, setShowForm] = useState(false)
   const [scheduleTarget, setScheduleTarget] = useState<Campaign | null>(null)
@@ -121,6 +162,12 @@ export default function CampaignsPage() {
     template_language: 'en',
   })
 
+  useEffect(() => {
+    if (!notice) return
+    const timer = window.setTimeout(() => setNotice(''), 5000)
+    return () => window.clearTimeout(timer)
+  }, [notice])
+
   function loadData() {
     return Promise.all([
       api.get('/api/v1/campaigns/'),
@@ -129,12 +176,13 @@ export default function CampaignsPage() {
       api.get('/api/v1/provider-accounts/'),
     ])
       .then(([campaignResponse, listResponse, channelResponse, accountResponse]) => {
+        setRefreshError('')
         setCampaigns(rows<Campaign>(campaignResponse.data))
         setLists(rows<ContactList>(listResponse.data))
         setChannels(rows<Channel>(channelResponse.data))
         setAccounts(rows<ProviderAccount>(accountResponse.data))
       })
-      .catch((err) => setError(getApiError(err)))
+      .catch((err) => { setNotice(''); setRefreshError(getApiError(err)) })
       .finally(() => setLoading(false))
   }
 
@@ -149,10 +197,10 @@ export default function CampaignsPage() {
   }, [])
 
   useEffect(() => {
-    if (!campaigns.some(item => item.status === 'running' || item.status === 'scheduled')) return
-    const timer = window.setTimeout(() => { void loadData() }, 30000)
-    return () => window.clearTimeout(timer)
-  }, [campaigns])
+    if (!refreshError && !campaigns.some(item => item.status === 'running' || item.status === 'scheduled')) return
+    const timer = window.setInterval(() => { if (!document.hidden) void loadData() }, 15000)
+    return () => window.clearInterval(timer)
+  }, [campaigns, refreshError])
 
   const availableChannels = useMemo(
     () => channels.filter((channel) => channel.is_active),
@@ -165,6 +213,49 @@ export default function CampaignsPage() {
     ),
     [accounts, form.channel_id],
   )
+
+  const provider = availableAccounts.find(a => a.id === form.provider_account_id)
+
+  async function reviewRetry(campaign: Campaign) {
+    setSaving(true)
+    setError('')
+    setNotice('')
+    setRetry(null)
+    setShowForm(false)
+    try {
+      const { data } = await api.get<RetryPlan>('/api/v1/campaigns/' + campaign.id + '/retry-preview')
+      setRetry({ campaign, plan: data, index: '' })
+      document.getElementById('retry-review')?.scrollIntoView({ block: 'center' })
+    } catch (err) {
+      setError(getApiError(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function confirmRetry() {
+    if (!retry || !retry.index || saving) return
+    const { campaign, plan, index } = retry
+    const template = plan.templates[Number(index)]
+    if (!window.confirm('Send ' + template.name + ' (' + template.language + ') to ' + plan.count +
+      ' previously rejected recipients now? MSG91 charges may apply.')) return
+    setSaving(true)
+    setError('')
+    setNotice('')
+    setRetry(null)
+    try {
+      await api.post('/api/v1/campaigns/' + campaign.id + '/retry-failed', {
+        revision: plan.revision, confirm: true,
+        template_name: template.name, template_language: template.language,
+      })
+      await refreshData()
+    } catch (err) {
+      setError(getApiError(err))
+      await loadData()
+    } finally {
+      setSaving(false)
+    }
+  }
 
   const visibleCampaigns = useMemo(() => {
     const term = search.trim().toLowerCase()
@@ -186,11 +277,13 @@ export default function CampaignsPage() {
     setForm((current) => ({
       ...current,
       [field]: value,
+      ...(['channel_id', 'provider_account_id'].includes(field) ? { template_name: '', template_language: 'en' } : {}),
       ...(field === 'channel_id' ? { provider_account_id: '' } : {}),
     }))
   }
 
   function openCreateForm() {
+    setRetry(null)
     setError('')
     setNotice('')
     setForm({
@@ -377,15 +470,8 @@ export default function CampaignsPage() {
 
       if (!confirmed) return
 
-      const response = await api.post(
+      await api.post(
         `/api/v1/campaigns/${campaign.id}/dispatch-now`, null, { timeout: 180000 }
-      )
-      const result = response.data as Record<string, unknown>
-
-      setNotice(
-        typeof result.message === 'string'
-          ? result.message
-          : 'Campaign queued for immediate dispatch.'
       )
       await refreshData()
     } catch (err) {
@@ -404,14 +490,8 @@ export default function CampaignsPage() {
     setNotice('')
     setSaving(true)
     try {
-      const response = await api.post(
+      await api.post(
         `/api/v1/campaigns/${campaign.id}/dispatch`, null, { timeout: 180000 }
-      )
-      const result = response.data as Record<string, unknown>
-      setNotice(
-        typeof result.message === 'string'
-          ? result.message
-          : 'Dispatch request submitted. Check campaign status and delivery analytics.'
       )
       await refreshData()
     } catch (err) {
@@ -517,7 +597,8 @@ export default function CampaignsPage() {
         </div>
       )}
 
-      {notice && (
+      {refreshError && !error && <div className="error-banner" role="alert">{refreshError} Displayed data may be out of date.</div>}
+      {notice && !error && !refreshError && (
         <div className="campaign-notice">
           <CheckCircle2 size={17} /> <span>{notice}</span>
           <button onClick={() => setNotice('')} aria-label="Dismiss notice"><X size={16} /></button>
@@ -552,6 +633,25 @@ export default function CampaignsPage() {
         </div>
       </div>
 
+      <div id="retry-review">
+        {retry && <section className="campaign-panel campaign-create-panel" role="region" aria-label="Review retry">
+          <div className="campaign-panel-heading"><h2>Retry rejected messages for {retry.campaign.name}</h2></div>
+          <div className="campaign-form">
+            <p>{retry.plan.count} eligible rejections. {retry.plan.errors.join(' ')} Previously accepted and uncertain deliveries are excluded.</p>
+            <p>Previous template: {retry.campaign.template_name} ({retry.campaign.template_language}). Check the sender and choose an approved template.</p>
+            <label>Approved template
+              <select value={retry.index} onChange={e => setRetry({ ...retry, index: e.target.value })}>
+                <option value="">Choose template and language</option>
+                {retry.plan.templates.map((t, i) => <option key={i} value={i}>{t.name} ({t.language})</option>)}
+              </select>
+            </label>
+            <div className="campaign-form-actions">
+              <button className="secondary-button" onClick={() => setRetry(null)}>Cancel</button>
+              <button className="primary-button" disabled={saving || !retry.index} onClick={() => void confirmRetry()}>Retry {retry.plan.count} messages</button>
+            </div>
+          </div>
+        </section>}
+      </div>
       {showForm && (
         <section className="campaign-panel campaign-create-panel">
           <div className="campaign-panel-heading">
@@ -618,6 +718,10 @@ export default function CampaignsPage() {
                 </select>
               </label>
 
+              {provider?.provider_key === 'msg91' ? (
+                <TemplatePicker key={provider.id} accountId={provider.id}
+                  choose={t => setForm(current => ({ ...current, template_name: t.name, template_language: t.language }))} />
+              ) : provider ? <>
               <label>
                 WhatsApp template name *
                 <input
@@ -637,6 +741,7 @@ export default function CampaignsPage() {
                   placeholder="en"
                 />
               </label>
+              </> : null}
             </div>
 
             {(lists.length === 0 || availableChannels.length === 0 || availableAccounts.length === 0) && (
@@ -652,7 +757,7 @@ export default function CampaignsPage() {
               <button
                 type="submit"
                 className="primary-button"
-                disabled={saving || !lists.length || !availableChannels.length || !availableAccounts.length}
+                disabled={saving || !provider || !form.template_name || !lists.length || !availableChannels.length || !availableAccounts.length}
               >
                 {saving ? 'Creating...' : 'Create draft'}
               </button>
@@ -719,6 +824,10 @@ export default function CampaignsPage() {
                       <div className="campaign-row-actions">
                         <button title="Preview recipients" onClick={() => void showPreview(campaign)}><Users size={16} /></button>
                         <button title="View analytics" onClick={() => void showAnalytics(campaign)}><BarChart3 size={16} /></button>
+                        {campaign.status === 'failed' && (
+                          <button title="Review failed deliveries for retry" aria-label="Review failed deliveries for retry"
+                            disabled={saving} onClick={() => void reviewRetry(campaign)}><RefreshCw size={16} /></button>
+                        )}
                         {campaign.status === 'draft' && (
                           <>
                             <button title="Send campaign now" onClick={() => void dispatchNowCampaign(campaign)} disabled={saving}><Send size={16} /></button>
@@ -934,7 +1043,7 @@ export default function CampaignsPage() {
                   ))}
                 </div>
                 {Object.entries(analytics.failure_reasons).map(([reason, count]) => (
-                  <p className="campaign-muted" key={reason}>{count} failed &mdash; {reason}</p>
+                  <p className="campaign-muted" key={reason}>{count} failed &mdash; {reason}{reason.includes('HTTP 404') && ' Check the sender country code, approved template name and language.'}</p>
                 ))}
                 <h3>Dispatch breakdown</h3>
                 <div className="campaign-breakdown">

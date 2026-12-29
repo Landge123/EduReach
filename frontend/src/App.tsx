@@ -59,6 +59,7 @@ import SettingsPage from './pages/SettingsPage'
 const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage'))
 
 interface AuthContextValue {
+  expired: boolean
   user: AuthUser | null
   loading: boolean
   signIn: (email: string, password: string) => Promise<void>
@@ -80,24 +81,33 @@ function useAuth() {
 
 function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null)
+  const [expired, setExpired] = useState(false)
+  useEffect(() => {
+    function expire() {
+      setExpired(true)
+      setUser(null)
+    }
+    window.addEventListener('edureach:expired', expire)
+    return () => window.removeEventListener('edureach:expired', expire)
+  }, [])
   const [loading, setLoading] = useState(() => Boolean(getStoredToken()))
 
   useEffect(() => {
     if (!getStoredToken()) return
 
+    let active = true
     getCurrentUser()
-      .then(setUser)
-      .catch(() => {
-        clearToken()
-        setUser(null)
-      })
-      .finally(() => setLoading(false))
+      .then(account => { if (active && getStoredToken()) setUser(account) })
+      .catch(() => { if (active) setUser(null) })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
   }, [])
 
 async function signIn(email: string, password: string) {
   try {
     await loginRequest(email, password)
     const currentUser = await getCurrentUser()
+    setExpired(false)
     setUser(currentUser)
   } catch (error) {
     clearToken()
@@ -116,7 +126,7 @@ async function signIn(email: string, password: string) {
   }
 
   return (
-    <AuthContext.Provider value={{ user, loading, signIn, signOut, updateUser }}>
+    <AuthContext.Provider value={{ user, expired, loading, signIn, signOut, updateUser }}>
       {children}
     </AuthContext.Provider>
   )
@@ -133,7 +143,7 @@ function LoadingScreen() {
 }
 
 function LoginPage() {
-  const { signIn, user } = useAuth()
+  const { signIn, user, expired } = useAuth()
   const navigate = useNavigate()
 
   const [email, setEmail] = useState('')
@@ -172,6 +182,7 @@ function LoginPage() {
         </div>
 
         <form onSubmit={handleSubmit} className="login-form">
+          {expired && !error && <p role="alert">Your session expired. Sign in again to continue.</p>}
           <label htmlFor="email">Email address</label>
           <input
             id="email"
@@ -243,6 +254,36 @@ const navItems: NavItem[] = [
   { label: 'Settings', path: '/settings', icon: Settings },
 ]
 
+function ConnectionIndicator() {
+  const [state, setState] = useState('Checking connection')
+  useEffect(() => {
+    const controller = new AbortController()
+    async function check() {
+      if (document.hidden) return
+      try {
+        await api.get('/health/ready', { signal: controller.signal, timeout: 8000 })
+        if (!controller.signal.aborted) setState('Backend connected')
+      } catch {
+        if (!controller.signal.aborted) setState('Connection unavailable')
+      }
+    }
+    void check()
+    const timer = window.setInterval(check, 60000)
+    window.addEventListener('online', check)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+      window.removeEventListener('online', check)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [])
+  return <div className="connection-indicator" role="status">
+    <span className="connection-dot" style={state === 'Backend connected' ? undefined : { background: '#b45309', boxShadow: 'none' }} />
+    {state}
+  </div>
+}
+
 function AppLayout() {
   const { user, signOut } = useAuth()
   const [menuOpen, setMenuOpen] = useState(false)
@@ -291,10 +332,7 @@ function AppLayout() {
           <div className="mobile-brand">EduReach<span>.</span></div>
 
           <div className="topbar-right">
-            <div className="connection-indicator">
-              <span className="connection-dot" />
-              Backend connected
-            </div>
+            <ConnectionIndicator />
 
             <button className="icon-button" title="Notifications" type="button">
               <Bell size={19} />

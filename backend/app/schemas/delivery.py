@@ -16,6 +16,8 @@ class DeliveryHistoryItem(BaseModel):
     updated_at: datetime
     sent_at: datetime | None
     has_error: bool
+    report_status: str | None = None
+    report_reason: str | None = None
 
 
 class DeliveryHistoryResponse(BaseModel):
@@ -37,3 +39,5 @@ class CampaignAnalyticsResponse(BaseModel):
     unknown: int
     skipped: int
     success_rate: float
+    receipts: dict[str, int]
+    failure_reasons: dict[str, int]

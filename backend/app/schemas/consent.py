@@ -2,7 +2,8 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from typing import Annotated
 
 
 class ConsentCreate(BaseModel):
@@ -10,7 +11,7 @@ class ConsentCreate(BaseModel):
     channel_id: UUID
     status: str = "granted"
     source: str = Field(min_length=1, max_length=100)
-    evidence_reference: str | None = None
+    evidence_reference: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
     metadata_json: dict = Field(default_factory=dict)
 
 

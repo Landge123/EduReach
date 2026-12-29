@@ -10,6 +10,7 @@ from app.api.v1.provider_accounts import router as provider_accounts_router
 
 from app.core.config import settings
 from app.core.database import engine
+from app.core.request_capacity import RequestCapacity
 from app.core.rate_limit import get_redis_client
 
 from app.api.v1.auth import router as auth_router
@@ -21,6 +22,7 @@ from app.api.v1.suppression import router as suppression_router
 from app.api.v1.monitoring import router as monitoring_router
 
 from app.api.v1.deliveries import router as deliveries_router
+from app.api.v1.receipts import router as receipts_router
 from app.api.v1.analytics import router as analytics_router
 from app.api.v1.imports import router as imports_router
 
@@ -31,6 +33,11 @@ app = FastAPI(
     version="0.1.0",
 )
 
+
+app.add_middleware(
+    RequestCapacity,
+    capacity=min(32, settings.DB_POOL_SIZE + settings.DB_MAX_OVERFLOW),
+)
 
 if settings.trusted_host_list:
     app.add_middleware(
@@ -48,6 +55,7 @@ app.add_middleware(
 )
 
 
+app.include_router(receipts_router, prefix="/api/v1")
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(contacts_router, prefix="/api/v1")
 app.include_router(campaigns_router, prefix="/api/v1")

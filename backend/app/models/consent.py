@@ -8,6 +8,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base
 from sqlalchemy import DateTime, ForeignKey, String, Text, Index
 
+AUTOMATIC_SOURCES = ("user_attested_contact_entry", "user_attested_import")
+
+
 class ConsentRecord(Base):
     __tablename__ = "consent_records"
 

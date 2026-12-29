@@ -52,6 +52,11 @@ class MSG91Client:
                     "MSG91 rate limit rejected the request."
                 ) from exc
 
+            if exc.response.status_code >= 500 or exc.response.status_code == 408:
+                raise MSG91ConnectionError(
+                    f"MSG91 returned HTTP {exc.response.status_code}. Outcome uncertain."
+                ) from exc
+
             raise MSG91APIError(
                 f"MSG91 returned HTTP {exc.response.status_code}."
             ) from exc
@@ -64,22 +69,22 @@ class MSG91Client:
         try:
             result = response.json()
         except ValueError as exc:
-            raise MSG91APIError(
+            raise MSG91ConnectionError(
                 "MSG91 returned invalid JSON."
             ) from exc
 
         if not isinstance(result, dict):
-            raise MSG91APIError(
+            raise MSG91ConnectionError(
                 "MSG91 returned an unexpected response format."
             )
 
-        if result.get("hasError") is True:
+        if result.get("hasError") is True or result.get("status") in ("failed", "error"):
             raise MSG91APIError(
                 "MSG91 rejected the template request."
             )
 
         if result.get("status") != "success":
-            raise MSG91APIError(
+            raise MSG91ConnectionError(
                 "MSG91 did not confirm successful acceptance."
             )
 

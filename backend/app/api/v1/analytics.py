@@ -86,4 +86,14 @@ def get_campaign_analytics(
         unknown=counts["unknown"],
         skipped=counts["skipped"],
         success_rate=success_rate,
+        receipts={key or "awaiting_confirmation": count for key, count in db.execute(
+            select(Delivery.report_status, func.count()).where(
+                Delivery.campaign_id == campaign_id, Delivery.status == "sent"
+            ).group_by(Delivery.report_status)
+        )},
+        failure_reasons=dict(db.execute(
+            select(Delivery.report_reason, func.count()).where(
+                Delivery.campaign_id == campaign_id, Delivery.report_reason.is_not(None)
+            ).group_by(Delivery.report_reason).order_by(func.count().desc()).limit(10)
+        ).all()),
     )

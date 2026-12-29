@@ -110,8 +110,9 @@ def update_campaign_status(
 ) -> Campaign:
     allowed_transitions = {
         "draft": {"cancelled"},
-        "scheduled": {"running", "cancelled"},
-        "running": {"completed", "failed"},
+        "scheduled": {"cancelled"},
+        "running": {"paused", "cancelled"},
+        "paused": {"running", "cancelled"},
         "completed": set(),
         "failed": set(),
         "cancelled": set(),
@@ -125,6 +126,13 @@ def update_campaign_status(
             f"{current_status} -> {new_status}"
         )
 
+    if new_status == "cancelled" and current_status in {"paused", "running"}:
+        from sqlalchemy import update
+        from app.models.delivery import Delivery
+        db.execute(update(Delivery).where(
+            Delivery.campaign_id == campaign.id, Delivery.status == "pending"
+        ).values(status="skipped", error_message="Campaign cancelled."))
+    campaign.pause_reason = None
     campaign.status = new_status
 
     db.commit()
@@ -155,6 +163,7 @@ def schedule_campaign(
             "Scheduled time must be in the future"
         )
 
+    campaign.auto_dispatch = True
     campaign.scheduled_at = scheduled_at
     campaign.status = "scheduled"
 

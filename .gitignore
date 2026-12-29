@@ -6,6 +6,9 @@
 
 # Local exports and snapshots
 /backups/
+/dist/
+/frontend/src/*.backup*
+/frontend/src/**/*.backup*
 /edureach_*.csv
 *.log
 

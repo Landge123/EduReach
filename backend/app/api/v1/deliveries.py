@@ -85,7 +85,9 @@ def list_deliveries(
             created_at=item.created_at,
             updated_at=item.updated_at,
             sent_at=item.sent_at,
-            has_error=bool(item.error_message),
+            has_error=bool(item.error_message or item.report_reason),
+            report_status=item.report_status,
+            report_reason=item.report_reason,
         )
         for item in deliveries
     ]

@@ -3,7 +3,7 @@ from uuid import UUID
 import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.core.database import get_db
 from app.core.jwt import decode_access_token
@@ -38,7 +38,9 @@ def get_current_user(
     except (jwt.InvalidTokenError, ValueError, TypeError):
         raise unauthorized
 
-    user = db.get(User, user_id)
+    user = db.get(User, user_id, options=[load_only(
+        User.id, User.email, User.full_name, User.role, User.is_active
+    )])
 
     if not user or not user.is_active:
         raise unauthorized

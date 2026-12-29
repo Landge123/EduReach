@@ -1,0 +1,37 @@
+name: EduReach database health
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 */6 * * *'
+
+permissions: {}
+
+jobs:
+  check:
+    if: github.event_name == 'workflow_dispatch' || vars.EDUREACH_API_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify PostgreSQL through FastAPI
+        env:
+          EDUREACH_API_URL: ${{ vars.EDUREACH_API_URL }}
+        shell: node {0}
+        run: |
+          (async () => {
+            const origin = new URL(process.env.EDUREACH_API_URL)
+            if (origin.protocol !== 'https:' || origin.username || origin.password ||
+                origin.pathname !== '/' || origin.search || origin.hash) {
+              throw new Error('Set EDUREACH_API_URL to the HTTPS API origin')
+            }
+            const response = await fetch(new URL('/health/database', origin), {
+              redirect: 'error',
+              headers: { 'Cache-Control': 'no-cache' },
+              signal: AbortSignal.timeout(60000)
+            })
+            if (response.status !== 200) throw new Error('HTTP ' + response.status)
+            const result = await response.json()
+            if (result.status !== 'healthy' || result.database !== 'connected') {
+              throw new Error('Database connectivity was not confirmed')
+            }
+            console.log('Database connected')
+          })().catch(error => { console.error(error.message); process.exitCode = 1 })

@@ -1,7 +1,7 @@
 ﻿import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import {
   AlertCircle, Plus, RefreshCw, Search, Users, UserPlus, FileUp,
-  List, Trash2, Edit3, X, CheckCircle2
+  List, Trash2, Edit3, X, CheckCircle2, ShieldCheck
 } from 'lucide-react'
 import { api, getApiError } from '../lib/api'
 import ContactImportModal from '../components/ContactImportModal'
@@ -33,7 +33,113 @@ function rows<T>(value: unknown): T[] {
   return []
 }
 
+interface ConsentChannel {
+  id: string
+  name: string
+  is_active: boolean
+}
+
+interface Grant {
+  channel_id: string
+  status: string
+  revoked_at: string | null
+  source: string
+  evidence_reference: string | null
+}
+
+function ConsentDialog({ contact, close }: { contact: Contact; close: (notice?: string) => void }) {
+  const [channels, setChannels] = useState<ConsentChannel[]>([])
+  const [grants, setGrants] = useState<Grant[]>([])
+  const [channelId, setChannelId] = useState('')
+  const [reference, setReference] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const config = { signal: controller.signal }
+    Promise.all([
+      api.get<ConsentChannel[]>('/api/v1/channels/', config),
+      api.get<Grant[]>('/api/v1/consents/contact/' + contact.id, config),
+    ]).then(([available, records]) => {
+      setChannels(available.data)
+      setGrants(records.data)
+    }).catch(err => {
+      if (!controller.signal.aborted) setError(getApiError(err))
+    })
+    return () => controller.abort()
+  }, [contact.id])
+
+  const channel = channels.find(item => item.id === channelId)
+  const grant = grants.find(item => item.channel_id === channelId &&
+    item.status === 'granted' && !item.revoked_at &&
+    !['user_attested_import', 'user_attested_contact_entry'].includes(item.source))
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!channel || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      if (grant) {
+        await api.post('/api/v1/consents/contact/' + contact.id + '/channel/' + channel.id + '/revoke')
+      } else {
+        await api.post('/api/v1/consents/', {
+          contact_id: contact.id, channel_id: channel.id, source: 'documented_opt_in',
+          evidence_reference: reference.trim(),
+        })
+      }
+      close(grant ? 'Consent revoked.' : 'Consent recorded.')
+    } catch (err) {
+      setError(getApiError(err))
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="modal-backdrop">
+      <section className="module-modal" role="dialog" aria-modal="true" aria-label="Channel consent">
+        <div className="module-modal-heading">
+          <div><span className="eyebrow">CHANNEL CONSENT</span><h2>{contact.full_name || contact.phone_number}</h2></div>
+          <button className="modal-close" aria-label="Close" disabled={busy} onClick={() => close()}><X size={19} /></button>
+        </div>
+        <form className="module-form" onSubmit={submit}>
+          <label>Channel
+            <select required disabled={busy} value={channelId} onChange={event => {
+              setChannelId(event.target.value)
+              setReference('')
+              setError('')
+            }}>
+              <option value="">Select a channel</option>
+              {channels.map(item => <option key={item.id} value={item.id}>{item.name}{item.is_active ? '' : ' (inactive)'}</option>)}
+            </select>
+          </label>
+          {grant ? <p>Consent recorded via {grant.source}. {grant.evidence_reference}</p> : channel && (
+            <>
+              <p className="form-hint">Only record consent if this person explicitly opted in to messages from this channel.</p>
+              <label>Evidence reference
+                <input required maxLength={500} value={reference} disabled={busy}
+                  placeholder="Form submission or signed record ID"
+                  onChange={event => setReference(event.target.value)} />
+              </label>
+            </>
+          )}
+          {error && <p role="alert">{error}</p>}
+          <div className="modal-actions">
+            <button type="button" className="secondary-button" disabled={busy} onClick={() => close()}>Cancel</button>
+            <button className="primary-button" disabled={busy || !channel ||
+              (!grant && (!channel.is_active || !contact.is_active || !reference.trim()))}>
+              {grant ? 'Revoke consent' : 'Record consent'}
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
+  )
+}
+
 export default function ContactsPage() {
+  const [consentContact, setConsentContact] = useState<Contact | null>(null)
   const [contacts, setContacts] = useState<Contact[]>([])
   const [lists, setLists] = useState<ContactList[]>([])
   const [loading, setLoading] = useState(true)
@@ -345,6 +451,7 @@ export default function ContactsPage() {
                     <td>{contact.created_at ? new Date(contact.created_at).toLocaleDateString() : '—'}</td>
                     <td>
                       <div className="row-actions">
+                        <button title="Manage consent" aria-label="Manage consent" onClick={() => setConsentContact(contact)}><ShieldCheck size={15} /></button>
                         <button title="Edit contact" onClick={() => openEditContact(contact)}><Edit3 size={15} /></button>
                         {activeList && <button title="Remove from list" onClick={() => void removeFromList(contact)}><UserPlus size={15} /></button>}
                         <button title={contact.is_active ? 'Deactivate' : 'Activate'} onClick={() => void toggleContact(contact)}><CheckCircle2 size={15} /></button>
@@ -380,6 +487,11 @@ export default function ContactsPage() {
         )}
       </section>
 
+      {consentContact && <ConsentDialog contact={consentContact} close={message => {
+        setConsentContact(null)
+        if (message) setNotice(message)
+      }} />}
+
       {showImportModal && (
         <ContactImportModal
           lists={lists}
@@ -409,7 +521,7 @@ export default function ContactsPage() {
                 <label>Full name<input maxLength={150} value={contactForm.full_name} onChange={event => setContactForm({...contactForm, full_name: event.target.value})} placeholder="Contact name" /></label>
                 <label>Phone number<input maxLength={20} value={contactForm.phone_number} onChange={event => setContactForm({...contactForm, phone_number: event.target.value})} placeholder="+919876543210" /></label>
                 <label>Email address<input type="email" value={contactForm.email} onChange={event => setContactForm({...contactForm, email: event.target.value})} placeholder="name@example.com" /></label>
-                <p className="form-hint">Enter at least one contact method. WhatsApp campaigns require a valid international phone number and granted consent.</p>
+                <p className="form-hint">Enter at least one contact method. Use Manage consent after saving. Changing a phone number revokes existing consent.</p>
                 <div className="modal-actions">
                   <button type="button" className="secondary-button" onClick={() => setShowContactForm(false)}>Cancel</button>
                   <button className="primary-button" disabled={saving}>{saving ? 'Saving...' : 'Save contact'}</button>

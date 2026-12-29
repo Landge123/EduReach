@@ -2,7 +2,7 @@
 import {
   Plus, RefreshCw, Search, Megaphone, Send, CalendarClock,
   Eye, BarChart3, X, AlertCircle, CheckCircle2, Clock3,
-  Users, Ban, FileText
+  Users, Ban, FileText, Pause, Play
 } from 'lucide-react'
 import { api, getApiError } from '../lib/api'
 
@@ -17,6 +17,8 @@ interface Campaign {
   template_language: string
   status: string
   scheduled_at: string | null
+  pause_reason?: string | null
+  auto_dispatch: boolean
   created_at: string
 }
 
@@ -61,6 +63,8 @@ interface Analytics {
   unknown: number
   skipped: number
   success_rate: number
+  receipts: Record<string, number>
+  failure_reasons: Record<string, number>
   by_status: Record<string, number>
 }
 
@@ -143,6 +147,12 @@ export default function CampaignsPage() {
   useEffect(() => {
     void loadData()
   }, [])
+
+  useEffect(() => {
+    if (!campaigns.some(item => item.status === 'running' || item.status === 'scheduled')) return
+    const timer = window.setTimeout(() => { void loadData() }, 30000)
+    return () => window.clearTimeout(timer)
+  }, [campaigns])
 
   const availableChannels = useMemo(
     () => channels.filter((channel) => channel.is_active),
@@ -231,7 +241,7 @@ export default function CampaignsPage() {
     setError('')
     try {
       const response = await api.get(
-        `/api/v1/campaigns/${campaign.id}/recipients/preview`
+        `/api/v1/campaigns/${campaign.id}/recipients/preview`, { timeout: 180000 }
       )
       setPreview(response.data as Eligibility)
     } catch (err) {
@@ -350,7 +360,7 @@ export default function CampaignsPage() {
 
     try {
       const previewResponse = await api.get(
-        `/api/v1/campaigns/${campaign.id}/recipients/preview`
+        `/api/v1/campaigns/${campaign.id}/recipients/preview`, { timeout: 180000 }
       )
       const eligibility = previewResponse.data as Eligibility
 
@@ -368,7 +378,7 @@ export default function CampaignsPage() {
       if (!confirmed) return
 
       const response = await api.post(
-        `/api/v1/campaigns/${campaign.id}/dispatch-now`
+        `/api/v1/campaigns/${campaign.id}/dispatch-now`, null, { timeout: 180000 }
       )
       const result = response.data as Record<string, unknown>
 
@@ -395,7 +405,7 @@ export default function CampaignsPage() {
     setSaving(true)
     try {
       const response = await api.post(
-        `/api/v1/campaigns/${campaign.id}/dispatch`
+        `/api/v1/campaigns/${campaign.id}/dispatch`, null, { timeout: 180000 }
       )
       const result = response.data as Record<string, unknown>
       setNotice(
@@ -430,6 +440,47 @@ export default function CampaignsPage() {
     }
   }
 
+  async function togglePause(campaign: Campaign) {
+    setSaving(true)
+    setError('')
+    try {
+      const paused = campaign.status === 'paused'
+      await api.patch(`/api/v1/campaigns/${campaign.id}/status`, {
+        status: paused ? 'running' : 'paused',
+      })
+      setNotice(paused ? 'Sending resumes on the next worker check.' : 'Paused. Requests already in progress may finish.')
+      await refreshData()
+    } catch (err) {
+      setError(getApiError(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const analyticsId = analytics?.campaign_id
+  useEffect(() => {
+    if (!analyticsId) return
+    const controller = new AbortController()
+    const timer = window.setInterval(async () => {
+      if (document.hidden) return
+      try {
+        const { data } = await api.get<Analytics>(`/api/v1/analytics/campaigns/${analyticsId}`, {
+          signal: controller.signal,
+        })
+        if (controller.signal.aborted) return
+        setAnalytics(data)
+        setCampaigns(items => items.map(item => item.id === analyticsId
+          ? { ...item, status: data.campaign_status } : item))
+      } catch (err) {
+        if (!controller.signal.aborted) setError(getApiError(err))
+      }
+    }, 15000)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+    }
+  }, [analyticsId])
+
   function closeDetails() {
     setSelected(null)
     setPreview(null)
@@ -454,6 +505,11 @@ export default function CampaignsPage() {
         </div>
       </div>
 
+      {campaigns.filter(item => item.pause_reason).map(item => (
+        <div role="alert" key={item.id} className="error-banner">
+          <AlertCircle size={17} /> <span>{item.name} &mdash; {item.pause_reason}</span>
+        </div>
+      ))}
       {error && (
         <div className="error-banner">
           <AlertCircle size={17} /> <span>{error}</span>
@@ -655,7 +711,9 @@ export default function CampaignsPage() {
                       <small>{campaign.template_language}</small>
                     </td>
                     <td><span className={statusClass(campaign.status)}>{campaign.status}</span></td>
-                    <td>{dateLabel(campaign.scheduled_at)}</td>
+                    <td>{dateLabel(campaign.scheduled_at)}
+                      {campaign.status === 'scheduled' && <small>{campaign.auto_dispatch ? 'Automatic' : 'Manual dispatch required'}</small>}
+                    </td>
                     <td>{dateLabel(campaign.created_at)}</td>
                     <td>
                       <div className="campaign-row-actions">
@@ -667,10 +725,16 @@ export default function CampaignsPage() {
                             <button title="Schedule campaign" onClick={() => scheduleCampaign(campaign)} disabled={saving}><CalendarClock size={16} /></button>
                           </>
                         )}
-                        {campaign.status === 'scheduled' && (
+                        {campaign.status === 'scheduled' && !campaign.auto_dispatch && (
                           <button title="Dispatch campaign" onClick={() => void dispatchCampaign(campaign)} disabled={saving}><Send size={16} /></button>
                         )}
-                        {!['completed', 'failed', 'cancelled'].includes(campaign.status) && (
+                        {['running', 'paused'].includes(campaign.status) && (
+                          <button title={campaign.status === 'paused' ? 'Resume campaign' : 'Pause campaign'}
+                            onClick={() => void togglePause(campaign)} disabled={saving}>
+                            {campaign.status === 'paused' ? <Play size={16} /> : <Pause size={16} />}
+                          </button>
+                        )}
+                        {['draft', 'scheduled', 'running', 'paused'].includes(campaign.status) && (
                           <button title="Cancel campaign" onClick={() => void cancelCampaign(campaign)} disabled={saving}><Ban size={16} /></button>
                         )}
                       </div>
@@ -788,7 +852,7 @@ export default function CampaignsPage() {
               </div>
 
               <p className="campaign-schedule-hint">
-                You can scroll the hour and minute lists or type values directly into the number fields.
+                Sending starts automatically on the first scheduler check after this time. Recipients are fixed at launch.
               </p>
 
               <div className="campaign-schedule-actions">
@@ -857,14 +921,25 @@ export default function CampaignsPage() {
                 <h3>Delivery analytics</h3>
                 <div className="campaign-detail-stats">
                   <div><span>Total deliveries</span><strong>{analytics.total_deliveries}</strong></div>
-                  <div><span>Sent</span><strong>{analytics.sent}</strong></div>
+                  <div><span>Accepted</span><strong>{analytics.sent}</strong></div>
                   <div><span>Failed</span><strong>{analytics.failed}</strong></div>
-                  <div><span>Success rate</span><strong>{Number(analytics.success_rate).toFixed(1)}%</strong></div>
+                  <div><span>Acceptance rate</span><strong>{Number(analytics.success_rate).toFixed(1)}%</strong></div>
                 </div>
-                <h3>Delivery breakdown</h3>
+                <h3>WhatsApp receipts</h3>
+                <p className="campaign-muted">Refreshes every 15 seconds. Accepted messages may still fail. Read messages count as delivered.</p>
+                <div className="campaign-breakdown">
+                  <div><span>Delivered including read</span><strong>{(analytics.receipts.delivered || 0) + (analytics.receipts.read || 0)}</strong></div>
+                  {Object.entries(analytics.receipts).filter(([key]) => key !== 'delivered').map(([key, value]) => (
+                    <div key={key}><span>{key.replaceAll('_', ' ')}</span><strong>{value}</strong></div>
+                  ))}
+                </div>
+                {Object.entries(analytics.failure_reasons).map(([reason, count]) => (
+                  <p className="campaign-muted" key={reason}>{count} failed &mdash; {reason}</p>
+                ))}
+                <h3>Dispatch breakdown</h3>
                 <div className="campaign-breakdown">
                   {Object.entries(analytics.by_status || {}).map(([key, value]) => (
-                    <div key={key}><span>{key}</span><strong>{value}</strong></div>
+                    <div key={key}><span>{key === 'sent' ? 'accepted' : key}</span><strong>{value}</strong></div>
                   ))}
                 </div>
                 <p className="campaign-muted">

@@ -28,7 +28,10 @@ def health_check():
     max_retries=0,
 )
 def send_campaign(self, campaign_id: str):
-    return run_campaign_delivery(UUID(campaign_id))
+    result = run_campaign_delivery(UUID(campaign_id))
+    if result.get("continue"):
+        send_campaign.delay(campaign_id)
+    return result
 
 
 @celery_app.task(
@@ -45,3 +48,15 @@ def recover_stale_deliveries_task():
 )
 def reconcile_running_campaigns_task():
     return reconcile_running_campaigns()
+
+
+@celery_app.task(name="app.workers.tasks.pipeline_heartbeat", ignore_result=True)
+def pipeline_heartbeat():
+    from app.core.rate_limit import get_redis_client
+    get_redis_client().set("monitor:pipeline", "ok", ex=120)
+
+
+@celery_app.task(name="app.workers.tasks.verify_reports", ignore_result=True)
+def verify_reports():
+    from app.modules.campaigns.reports import reconcile_reports
+    return reconcile_reports()

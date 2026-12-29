@@ -41,14 +41,14 @@ def prepare_provider_config(provider_key: str, config: dict) -> dict:
 
     if not isinstance(config, dict):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="MSG91 configuration must be an object.",
         )
 
     required = {"authkey", "integrated_number"}
     if set(config) != required:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=(
                 "MSG91 configuration must contain exactly "
                 "authkey and integrated_number."
@@ -60,19 +60,19 @@ def prepare_provider_config(provider_key: str, config: dict) -> dict:
 
     if not isinstance(authkey, str) or not authkey.strip():
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="MSG91 authkey must be a non-empty string.",
         )
 
     if not isinstance(integrated_number, str) or not integrated_number.strip():
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="MSG91 integrated_number must be a non-empty string.",
         )
 
     if len(authkey.strip()) > 512 or len(integrated_number.strip()) > 32:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="MSG91 credential value exceeds the permitted length.",
         )
 
@@ -235,7 +235,7 @@ def update_provider_account(
     if "config" in updates:
         if updates["config"] is None:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Provider configuration cannot be null.",
             )
 

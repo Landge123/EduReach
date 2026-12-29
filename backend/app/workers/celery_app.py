@@ -22,6 +22,16 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,
 
     beat_schedule={
+        "pipeline-heartbeat": {
+            "task": "app.workers.tasks.pipeline_heartbeat",
+            "schedule": 30,
+            "options": {"expires": 30},
+        },
+        "verify-msg91-reports": {
+            "task": "app.workers.tasks.verify_reports",
+            "schedule": 30,
+            "options": {"expires": 30},
+        },
         # Preserve the existing schedule key for compatibility.
         "recover-stale-deliveries-every-5-minutes": {
             "task": "app.workers.tasks.recover_stale_deliveries",

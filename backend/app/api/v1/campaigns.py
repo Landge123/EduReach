@@ -13,6 +13,7 @@ from app.core.dependencies import get_current_user
 
 from datetime import datetime, timezone
 from app.workers.tasks import send_campaign
+from app.modules.campaigns.delivery_service import freeze_audience
 
 from app.modules.campaigns.service import (
     create_campaign,
@@ -48,6 +49,7 @@ class CampaignStatusUpdate(BaseModel):
         "completed",
         "failed",
         "cancelled",
+        "paused",
     ]
 
 
@@ -120,10 +122,12 @@ def change_campaign_status(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    campaign = get_campaign(
-        db,
-        campaign_id,
-        current_user.id,
+    campaign = db.scalar(
+        select(Campaign).where(
+            Campaign.id == campaign_id,
+            Campaign.created_by == current_user.id,
+        ).with_for_update()
+        .execution_options(populate_existing=True)
     )
 
     if not campaign:
@@ -155,10 +159,12 @@ def schedule_existing_campaign(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    campaign = get_campaign(
-        db,
-        campaign_id,
-        current_user.id,
+    campaign = db.scalar(
+        select(Campaign).where(
+            Campaign.id == campaign_id,
+            Campaign.created_by == current_user.id,
+        ).with_for_update()
+        .execution_options(populate_existing=True)
     )
 
     if not campaign:
@@ -202,8 +208,7 @@ def preview_campaign_recipients(
         )
 
     return get_campaign_recipient_eligibility(
-        db,
-        campaign,
+        db, campaign, frozen_only=campaign.audience_frozen,
     )
 
 
@@ -220,6 +225,7 @@ def dispatch_campaign_now(
             Campaign.created_by == current_user.id,
         )
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
 
     if campaign is None:
@@ -246,6 +252,7 @@ def dispatch_campaign_now(
     campaign.updated_at = now
 
     try:
+        freeze_audience(db, campaign, eligibility["eligible"])
         db.commit()
         db.refresh(campaign)
     except Exception:
@@ -293,6 +300,7 @@ def dispatch_campaign(
             Campaign.created_by == current_user.id,
         )
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
 
     if campaign is None:
@@ -329,6 +337,7 @@ def dispatch_campaign(
     campaign.updated_at = now
 
     try:
+        freeze_audience(db, campaign)
         db.commit()
         db.refresh(campaign)
     except Exception:

@@ -236,7 +236,7 @@ export default function ContactImportModal({
           <div>
             <span className="eyebrow">AUDIENCE MANAGEMENT</span>
             <h2 id="import-title">Import contacts</h2>
-            <p>Upload a file, map its columns, review records and confirm.</p>
+            <p>Importing contacts does not grant messaging consent. Record each opt-in under Manage consent.</p>
           </div>
           <button className="modal-close" onClick={onClose} disabled={busy} aria-label="Close import">
             <X size={19} />

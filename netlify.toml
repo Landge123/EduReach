@@ -1,0 +1,19 @@
+[build]
+  base = "frontend"
+  publish = "dist"
+  command = """node -e "const u=new URL(process.env.VITE_API_BASE_URL); if(u.protocol!=='https:' || u.href!==u.origin+'/') throw Error('Expected HTTPS API origin')" && npm run build"""
+
+[build.environment]
+  NODE_VERSION = "24"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    X-Frame-Options = "DENY"
+    Referrer-Policy = "no-referrer"
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

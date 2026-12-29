@@ -276,11 +276,11 @@ function AnalyticsPage() {
 
             <article className="analytics-stat-card">
               <div className="analytics-stat-top">
-                <span>Sent rate</span>
+                <span>Acceptance rate</span>
                 <TrendingUp size={19} />
               </div>
               <strong>{sentRate.toFixed(1)}%</strong>
-              <small>Sent deliveries / total deliveries</small>
+              <small>Accepted / total deliveries</small>
             </article>
           </div>
 
@@ -447,9 +447,9 @@ function AnalyticsPage() {
                       <th>Status</th>
                       <th>Created</th>
                       <th>Deliveries</th>
-                      <th>Sent</th>
+                      <th>Accepted</th>
                       <th>Failed</th>
-                      <th>Sent rate</th>
+                      <th>Acceptance rate</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -487,9 +487,8 @@ function AnalyticsPage() {
           </article>
 
           <p className="analytics-footnote">
-            Sent means accepted as sent by the messaging provider. This
-            dashboard does not currently measure WhatsApp read receipts,
-            clicks, conversions, or actual recipient engagement.
+            Sent counts provider acceptance. Open a campaign&apos;s analytics to see
+            confirmed deliveries, read receipts, quality holds and failure reasons.
           </p>
         </>
       )}

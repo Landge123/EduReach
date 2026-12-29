@@ -1,0 +1,10 @@
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+numReplicas = 1
+startCommand = """sh -ec 'python -m scripts.preflight && exec uvicorn app.main:app --host 0.0.0.0 --port $PORT --no-access-log'"""
+preDeployCommand = "sh -ec 'python -m scripts.preflight && alembic upgrade head'"
+healthcheckPath = "/health/ready"
+healthcheckTimeout = 120

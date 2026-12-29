@@ -2,28 +2,25 @@
 services:
   postgres:
     image: postgres:17
-    container_name: edureach-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: edureach
-      POSTGRES_USER: edureach_admin
+      POSTGRES_DB: ${POSTGRES_DB:-edureach}
+      POSTGRES_USER: ${POSTGRES_USER:-edureach_admin}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env}
-    ports:
-      - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U edureach_admin -d edureach"]
+      start_period: 90s
+      start_interval: 5s
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 10s
       timeout: 5s
       retries: 5
 
   redis:
     image: redis:7-alpine
-    container_name: edureach-redis
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     restart: unless-stopped
-    ports:
-      - "6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -36,15 +33,14 @@ services:
     build:
       context: ../backend
       dockerfile: Dockerfile
-    container_name: edureach-api
     restart: unless-stopped
     env_file:
-      - ../backend/.env
+      - ${APP_ENV_FILE:-../backend/.env}
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-edureach_admin}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env}@postgres:5432/${POSTGRES_DB:-edureach}
       REDIS_URL: redis://redis:6379/0
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -71,10 +67,9 @@ services:
     build:
       context: ../backend
       dockerfile: Dockerfile
-    container_name: edureach-worker
     restart: unless-stopped
     env_file:
-      - ../backend/.env
+      - ${APP_ENV_FILE:-../backend/.env}
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-edureach_admin}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env}@postgres:5432/${POSTGRES_DB:-edureach}
       REDIS_URL: redis://redis:6379/0
@@ -84,22 +79,29 @@ services:
         "-A",
         "app.workers.celery_app:celery_app",
         "worker",
+        "--concurrency=${WORKER_PROCESSES:-2}",
         "--loglevel=info"
       ]
     depends_on:
       api:
         condition: service_healthy
     init: true
-    stop_grace_period: 60s
+    stop_grace_period: 120s
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.workers.celery_app:celery_app inspect ping -d celery@$$HOSTNAME --timeout=5 | grep -q pong"]
+      interval: 60s
+      start_period: 45s
+      start_interval: 10s
+      timeout: 15s
+      retries: 3
 
   beat:
     build:
       context: ../backend
       dockerfile: Dockerfile
-    container_name: edureach-beat
     restart: unless-stopped
     env_file:
-      - ../backend/.env
+      - ${APP_ENV_FILE:-../backend/.env}
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-edureach_admin}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env}@postgres:5432/${POSTGRES_DB:-edureach}
       REDIS_URL: redis://redis:6379/0
@@ -118,7 +120,47 @@ services:
     init: true
     stop_grace_period: 30s
 
+  web:
+    build: ../frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    volumes:
+      - certificates:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/ready"]
+      interval: 15s
+      timeout: 5s
+
+  backup:
+    image: postgres:17
+    restart: unless-stopped
+    profiles: ["backups"]
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-edureach_admin}
+      PGDATABASE: ${POSTGRES_DB:-edureach}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?required}
+    depends_on:
+      api:
+        condition: service_healthy
+    volumes:
+      - ${BACKUP_DIR:-../backups}:/backups
+      - uploads_data:/uploads:ro
+      - ./backup.sh:/backup.sh:ro
+    entrypoint: ["sh", "/backup.sh"]
+    healthcheck:
+      test: ["CMD-SHELL", "find /backups -name '*.ok' -mmin -1560 | grep -q ."]
+      interval: 60s
+      start_interval: 10s
+      start_period: 10m
+      retries: 1
+
 volumes:
+  certificates:
   postgres_data:
   redis_data:
   uploads_data:

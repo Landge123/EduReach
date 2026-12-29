@@ -1,6 +1,8 @@
 ﻿
 import {
   createContext,
+  lazy,
+  Suspense,
   useContext,
   useEffect,
   useState,
@@ -52,8 +54,9 @@ import './App.css'
 import ContactsPage from './pages/ContactsPage'
 import CampaignsPage from './pages/CampaignsPage'
 import IntegrationsPage from './pages/IntegrationsPage'
-import AnalyticsPage from './pages/AnalyticsPage'
 import SettingsPage from './pages/SettingsPage'
+
+const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage'))
 
 interface AuthContextValue {
   user: AuthUser | null
@@ -470,8 +473,24 @@ function DashboardPage() {
           : '',
     })
   }
+  useEffect(() => { void loadDashboard() }, [])
+  const [pipeline, setPipeline] = useState('checking')
   useEffect(() => {
-    void loadDashboard()
+    const signal = new AbortController()
+    async function check() {
+      try {
+        const response = await api.get('/api/v1/monitoring/pipeline', {signal: signal.signal})
+        if (!signal.signal.aborted) setPipeline(response.data.status)
+      } catch {
+        if (!signal.signal.aborted) setPipeline('unconfirmed')
+      }
+    }
+    void check()
+    const timer = window.setInterval(() => void check(), 30000)
+    return () => {
+      signal.abort()
+      window.clearInterval(timer)
+    }
   }, [])
 
   const sentCount = data.deliveries.filter(
@@ -531,7 +550,7 @@ function DashboardPage() {
           loading={data.loading}
         />
         <MetricCard
-          title="Sent deliveries"
+          title="Provider accepted"
           value={formatNumber(sentCount)}
           detail="In the latest loaded delivery records"
           icon={CheckCircle2}
@@ -639,10 +658,9 @@ function DashboardPage() {
   }
 />
 
-          <p className="system-note">
-            These indicators show monitoring endpoint availability, not individual
-            component health. Use the backend readiness endpoint for detailed checks.
-          </p>
+          <SystemStatus name="Scheduler and workers" healthy={pipeline === 'healthy'}
+            detail={pipeline === 'healthy' ? 'Heartbeat received within two minutes' :
+              pipeline === 'checking' ? 'Checking task processing' : 'Heartbeat missing. Check Beat and worker logs.'} />
         </section>
       </div>
 
@@ -767,7 +785,11 @@ function ProtectedRoutes() {
         <Route path="contacts" element={<ContactsPage />} />
         <Route path="campaigns" element={<CampaignsPage />} />
         <Route path="integrations" element={<IntegrationsPage />} />
-        <Route path="analytics" element={<AnalyticsPage />} />
+        <Route path="analytics" element={
+          <Suspense fallback={<p role="status">Loading analytics?</p>}>
+            <AnalyticsPage />
+          </Suspense>
+        } />
         <Route path="settings" element={<SettingsPage user={user} onRefresh={updateUser} onSignOut={signOut} />} />
       </Route>
 

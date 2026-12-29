@@ -1,0 +1,7 @@
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+numReplicas = 1
+startCommand = """sh -ec 'python -m scripts.preflight && exec celery -A app.workers.celery_app:celery_app worker --concurrency=1 --loglevel=info'"""

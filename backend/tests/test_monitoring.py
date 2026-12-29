@@ -224,3 +224,11 @@ def test_monitoring_returns_503_when_database_fails():
 
     finally:
         app.dependency_overrides.clear()
+
+def test_pipeline_reports_worker_heartbeat(monitoring_client, monkeypatch):
+    from app.core import rate_limit
+    cache = {}
+    monkeypatch.setattr(rate_limit, "get_redis_client", lambda: cache)
+    assert monitoring_client.get("/api/v1/monitoring/pipeline").json()["status"] == "unconfirmed"
+    cache["monitor:pipeline"] = "ok"
+    assert monitoring_client.get("/api/v1/monitoring/pipeline").json()["status"] == "healthy"

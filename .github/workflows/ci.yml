@@ -48,3 +48,17 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run build
+
+  deployment:
+    name: Disposable deployment smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: python -m unittest discover -s infrastructure
+      - run: python infrastructure/smoke.py

@@ -15,7 +15,6 @@ from app.models.contact_list_member import ContactListMember
 from app.models.import_upload import ImportUpload
 from app.models.user import User
 from app.modules.contacts.service import normalize_phone_number
-from app.modules.consent.service import add_attested_whatsapp_consents
 from app.modules.imports.parsers.parser_registry import parse_file
 from app.modules.imports.storage.local_storage import local_storage
 from app.modules.imports.validators.file_validator import validate_uploaded_file
@@ -284,7 +283,8 @@ async def upload_import_file(
     stored_filename = None
 
     try:
-        content = await file.read()
+        from app.core.config import settings
+        content = await file.read(settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024 + 1)
         extension = validate_uploaded_file(filename, content)
         records = parse_file(filename, content)
 
@@ -489,14 +489,6 @@ def confirm_import(
     try:
         db.add_all(contacts_to_create)
         db.flush()
-
-        for contact in contacts_to_create:
-            add_attested_whatsapp_consents(
-                db,
-                contact,
-                current_user.id,
-                source="user_attested_import",
-            )
 
         if contact_list:
             db.add_all(

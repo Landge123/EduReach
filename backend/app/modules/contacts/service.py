@@ -1,13 +1,13 @@
 ﻿import phonenumbers
 from phonenumbers import NumberParseException
 
-from sqlalchemy import select
+from sqlalchemy import select, update, func
+from app.models.consent import ConsentRecord
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from app.models.contact import Contact
 from app.schemas.contact import ContactCreate, ContactUpdate
-from app.modules.consent.service import add_attested_whatsapp_consents
 
 
 def normalize_phone_number(phone: str | None) -> str | None:
@@ -50,15 +50,6 @@ def create_contact(
 
     try:
         db.add(contact)
-        db.flush()
-
-        add_attested_whatsapp_consents(
-            db,
-            contact,
-            user_id,
-            source="user_attested_contact_entry",
-        )
-
         db.commit()
         db.refresh(contact)
         return contact
@@ -118,6 +109,19 @@ def update_contact(
         updates["phone_number"] = normalize_phone_number(
             updates["phone_number"]
         )
+
+        # A replacement phone number must not inherit the previous opt-in.
+        db.refresh(contact, with_for_update=True)
+        if updates["phone_number"] != contact.phone_number:
+            db.execute(
+                update(ConsentRecord)
+                .where(
+                    ConsentRecord.contact_id == contact.id,
+                    ConsentRecord.status == "granted",
+                    ConsentRecord.revoked_at.is_(None),
+                )
+                .values(status="revoked", revoked_at=func.now())
+            )
 
     if "email" in updates and updates["email"] is not None:
         updates["email"] = str(updates["email"]).lower()

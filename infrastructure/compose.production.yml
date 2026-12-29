@@ -1,0 +1,24 @@
+x-production: &production
+  APP_ENV: production
+  ALLOW_PUBLIC_REGISTRATION: "false"
+  TRUSTED_HOSTS: "${DOMAIN:?Set DOMAIN},localhost"
+  CORS_ORIGINS: "https://${DOMAIN:?Set DOMAIN}"
+
+services:
+  api:
+    environment:
+      <<: *production
+      DB_POOL_SIZE: "8"
+      DB_MAX_OVERFLOW: "0"
+    ports: !reset []
+    command: ["sh", "-ec", "python -m scripts.preflight && alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${API_PROCESSES:-3} --no-access-log"]
+  worker:
+    environment: *production
+  beat:
+    environment: *production
+  web:
+    environment:
+      SITE_ADDRESS: "${DOMAIN:?Set DOMAIN}"
+    ports: !override
+      - "80:80"
+      - "443:443"

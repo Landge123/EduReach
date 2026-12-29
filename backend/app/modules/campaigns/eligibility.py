@@ -3,10 +3,11 @@ from sqlalchemy.orm import Session
 
 from app.models.campaign import Campaign
 from app.models.channel import Channel
+from app.models.delivery import Delivery
 from app.models.contact import Contact
 from app.models.contact_list import ContactList
 from app.models.contact_list_member import ContactListMember
-from app.models.consent import ConsentRecord
+from app.models.consent import AUTOMATIC_SOURCES, ConsentRecord
 from app.models.suppression import Suppression
 
 from app.modules.contacts.service import normalize_phone_number
@@ -15,6 +16,8 @@ from app.modules.contacts.service import normalize_phone_number
 def get_campaign_recipient_eligibility(
     db: Session,
     campaign: Campaign,
+    *,
+    frozen_only: bool = False,
 ) -> dict:
     """
     Return eligible and excluded recipients for a campaign.
@@ -36,6 +39,7 @@ def get_campaign_recipient_eligibility(
             Channel.id == ConsentRecord.channel_id,
             Channel.user_id == campaign.created_by,
             ConsentRecord.status == "granted",
+            ConsentRecord.source.not_in(AUTOMATIC_SOURCES),
             ConsentRecord.revoked_at.is_(None),
         )
     )
@@ -72,6 +76,12 @@ def get_campaign_recipient_eligibility(
         )
         .order_by(Contact.created_at.asc())
     )
+
+    if frozen_only:
+        query = query.where(exists(select(1).where(
+            Delivery.campaign_id == campaign.id,
+            Delivery.contact_id == Contact.id,
+        )))
 
     rows = db.execute(query).all()
 

@@ -143,7 +143,7 @@ async def test_send_template_invalid_json(
 
     client = MSG91Client()
 
-    with pytest.raises(MSG91APIError, match="invalid JSON"):
+    with pytest.raises(MSG91ConnectionError, match="invalid JSON"):
         await client.send_template(template_request)
 
 
@@ -175,3 +175,12 @@ async def test_send_template_connection_error(
 
     with pytest.raises(MSG91ConnectionError, match="Unable to connect"):
         await client.send_template(template_request)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code, payload", [(500, {}), (503, {}), (408, {}), (200, []), (200, {})])
+@respx.mock
+async def test_ambiguous_provider_reply(msg91_credentials, template_request, code, payload):
+    route = respx.post(MSG91_TEMPLATE_URL).mock(return_value=httpx.Response(code, json=payload))
+    with pytest.raises(MSG91ConnectionError):
+        await MSG91Client().send_template(template_request)
+    assert route.call_count == 1

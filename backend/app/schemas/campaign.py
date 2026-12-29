@@ -32,6 +32,8 @@ class CampaignResponse(BaseModel):
     template_language: str
     template_components: dict[str, Any]
     status: str
+    pause_reason: str | None = None
+    auto_dispatch: bool
     scheduled_at: datetime | None
     created_at: datetime
     updated_at: datetime

@@ -1,12 +1,12 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, Text, text
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
-from sqlalchemy import DateTime, ForeignKey, String, Text, Index
+
 
 class Campaign(Base):
     __tablename__ = "campaigns"
@@ -74,6 +74,10 @@ class Campaign(Base):
         nullable=False,
     )
 
+    pause_reason: Mapped[str | None] = mapped_column(String(255))
+    auto_dispatch: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    audience_frozen: Mapped[bool] = mapped_column(Boolean, server_default="false")
+
     scheduled_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
@@ -93,6 +97,8 @@ class Campaign(Base):
     )
 
     __table_args__ = (
+        Index("ix_campaigns_auto_due", "scheduled_at",
+              postgresql_where=text("status = 'scheduled' AND auto_dispatch")),
         Index(
             "ix_campaigns_status",
             "status",

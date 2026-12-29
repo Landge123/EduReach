@@ -342,7 +342,7 @@ def test_inactive_contact_can_be_reactivated(client, auth_headers, unique_phone)
     assert reactivated.json()["is_active"] is True
 
 
-def test_new_contact_gets_attested_whatsapp_consent(
+def test_new_contact_does_not_imply_whatsapp_consent(
     client,
     auth_headers,
     unique_phone,
@@ -394,10 +394,4 @@ def test_new_contact_gets_attested_whatsapp_consent(
         item for item in consent_response.json()
         if item["channel_id"] == channel_id
     ]
-    assert len(records) == 1
-    assert records[0]["status"] == "granted"
-    assert records[0]["source"] == "user_attested_contact_entry"
-    assert records[0]["evidence_reference"] is None
-    assert records[0]["metadata_json"]["attestation_type"] == (
-        "workspace_user_confirmation"
-    )
+    assert records == []

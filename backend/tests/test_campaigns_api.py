@@ -232,6 +232,7 @@ def test_schedule_campaign(client, auth_headers, campaign_resources):
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "scheduled"
     assert response.json()["scheduled_at"] is not None
+    assert response.json()["auto_dispatch"] is True
 
 
 def test_schedule_campaign_with_past_time(
@@ -354,19 +355,17 @@ def recipient_resources(
         ),
     )
 
-    # Reuse consent created by the contact API.
-    consent = db_session.scalar(
-        select(ConsentRecord).where(
-            ConsentRecord.contact_id == contact_id,
-            ConsentRecord.channel_id == uuid.UUID(
-                campaign_resources["channel_id"]
-            ),
-            ConsentRecord.status == "granted",
-            ConsentRecord.revoked_at.is_(None),
-        )
+    grant = client.post(
+        "/api/v1/consents/",
+        headers=auth_headers,
+        json={
+            "contact_id": str(contact_id),
+            "channel_id": str(campaign_resources["channel_id"]),
+            "source": "website_form",
+            "evidence_reference": "campaign-test-form",
+        },
     )
-
-    assert consent is not None
+    assert grant.status_code == 201, grant.text
 
     db_session.add(membership)
     db_session.flush()
@@ -491,17 +490,6 @@ def test_preview_excludes_contact_without_consent(
     assert contact_response.status_code == 201, contact_response.text
 
     contact_id = uuid.UUID(contact_response.json()["id"])
-
-    # Remove automatic consent only inside this test transaction.
-    db_session.query(ConsentRecord).filter_by(
-        contact_id=contact_id,
-        channel_id=uuid.UUID(
-            campaign_resources["channel_id"]
-        ),
-    ).delete(synchronize_session=False)
-
-    db_session.flush()
-
 
     db_session.add(
         ContactListMember(
@@ -1750,3 +1738,146 @@ def test_finalize_campaign_remains_running_with_processing_deliveries(
 
     assert result == "running"
     assert campaign.status == "running"
+
+
+@pytest.mark.parametrize("automatic,minutes,launch", [
+    (True, -1, True), (True, 10, False), (False, -1, False),
+])
+def test_schedule_reconciliation(db_session, recipient_resources, delivery_session_binding,
+                                 monkeypatch, automatic, minutes, launch):
+    campaign = db_session.get(Campaign, UUID(recipient_resources["campaign"]["id"]))
+    campaign.status = "scheduled"
+    campaign.auto_dispatch = automatic
+    campaign.scheduled_at = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+    db_session.commit()
+    queued = []
+    monkeypatch.setattr("app.workers.tasks.send_campaign.delay", queued.append)
+    delivery_service.reconcile_running_campaigns()
+    db_session.refresh(campaign)
+    assert campaign.status == ("running" if launch else "scheduled")
+    assert campaign.audience_frozen is launch
+    assert queued == ([str(campaign.id)] if launch else [])
+    if launch:
+        assert get_delivery(db_session, campaign.id, recipient_resources["contact_id"])
+        delivery_service.start_due_campaigns()
+        assert db_session.query(Delivery).filter_by(campaign_id=campaign.id).count() == 1
+
+
+def test_empty_audience_stays_frozen(db_session, recipient_resources):
+    campaign = activate_campaign(db_session, recipient_resources["campaign"]["id"])
+    contact = db_session.get(Contact, recipient_resources["contact_id"])
+    contact.is_active = False
+    db_session.flush()
+    assert delivery_service.prepare_campaign_deliveries(db_session, campaign) == 0
+    contact.is_active = True
+    db_session.flush()
+    assert delivery_service.prepare_campaign_deliveries(db_session, campaign) == 0
+    assert campaign.audience_frozen
+
+
+def test_automatic_grant_excluded_at_preview_and_send(db_session, recipient_resources,
+                                                     delivery_session_binding):
+    campaign = activate_campaign(db_session, recipient_resources["campaign"]["id"])
+    assert delivery_service.prepare_campaign_deliveries(db_session, campaign) == 1
+    contact_id = recipient_resources["contact_id"]
+    record = db_session.scalar(select(ConsentRecord).where(ConsentRecord.contact_id == contact_id))
+    record.source = "user_attested_import"
+    db_session.commit()
+    assert delivery_service.get_campaign_recipient_eligibility(db_session, campaign)["eligible_count"] == 0
+    delivery = get_delivery(db_session, campaign.id, contact_id)
+    assert delivery_service.process_delivery(delivery.id) == "skipped"
+
+
+def test_rate_limit_retry_and_exhaustion(db_session, recipient_resources,
+                                         delivery_session_binding, monkeypatch):
+    from app.integrations.messaging.whatsapp.msg91.exceptions import MSG91RateLimitError
+
+    class Limited(SuccessfulMSG91Client):
+        async def send_template(self, request):
+            raise MSG91RateLimitError("limited")
+
+    monkeypatch.setattr(delivery_service, "MSG91Client", Limited)
+    monkeypatch.setattr(settings, "DELIVERY_MAX_ATTEMPTS", 2)
+    campaign = activate_campaign(db_session, recipient_resources["campaign"]["id"])
+    delivery_service.prepare_campaign_deliveries(db_session, campaign)
+    delivery = get_delivery(db_session, campaign.id, recipient_resources["contact_id"])
+    assert delivery_service.process_delivery(delivery.id) == "retry_scheduled"
+    assert delivery_service.process_delivery(delivery.id) == "not_claimed"
+    db_session.refresh(delivery)
+    delivery.next_attempt_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    db_session.commit()
+    assert delivery_service.process_delivery(delivery.id) == "failed"
+    db_session.refresh(delivery)
+    assert (delivery.status, delivery.next_attempt_at, delivery.attempt_count) == ("failed", None, 2)
+
+
+def test_stale_recovery_does_not_count_running_campaign(db_session, recipient_resources,
+                                                        delivery_session_binding):
+    campaign = activate_campaign(db_session, recipient_resources["campaign"]["id"])
+    delivery_service.prepare_campaign_deliveries(db_session, campaign)
+    delivery = get_delivery(db_session, campaign.id, recipient_resources["contact_id"])
+    delivery.status = "processing"
+    delivery.updated_at = datetime.now(timezone.utc) - timedelta(hours=1)
+    other = Contact(user_id=campaign.created_by, full_name="Pending recipient")
+    db_session.add(other)
+    db_session.flush()
+    db_session.add(Delivery(campaign_id=campaign.id, contact_id=other.id, status="pending"))
+    db_session.commit()
+    result = delivery_service.recover_stale_deliveries()
+    assert result["recovered_count"] == 1
+    assert result["finalized_campaign_count"] == 0
+    db_session.refresh(campaign)
+    assert campaign.status == "running"
+
+
+@pytest.mark.parametrize("manual_first", [True, False])
+def test_dispatch_recovers_broker_failure_once_per_recipient(
+    db_session, client, auth_headers, recipient_resources, delivery_session_binding,
+    monkeypatch, manual_first,
+):
+    campaign = db_session.get(Campaign, UUID(recipient_resources["campaign"]["id"]))
+    campaign.status = "scheduled"
+    campaign.auto_dispatch = True
+    campaign.scheduled_at = datetime.now(timezone.utc) - timedelta(minutes=2)
+    db_session.commit()
+    path = f"/api/v1/campaigns/{campaign.id}/dispatch"
+
+    def unavailable(_):
+        raise RuntimeError("test broker offline")
+
+    monkeypatch.setattr("app.workers.tasks.send_campaign.delay", unavailable)
+    if manual_first:
+        assert client.post(path, headers=auth_headers).status_code == 503
+        delivery_service.start_due_campaigns()
+    else:
+        assert delivery_service.reconcile_running_campaigns()["failed_count"] == 1
+        assert client.post(path, headers=auth_headers).status_code == 400
+    db_session.refresh(campaign)
+    assert campaign.status == "running"
+    assert campaign.audience_frozen
+    queued = []
+    monkeypatch.setattr("app.workers.tasks.send_campaign.delay", queued.append)
+    delivery_service.reconcile_running_campaigns()
+    assert queued == [str(campaign.id)]
+    assert db_session.query(Delivery).filter_by(campaign_id=campaign.id).count() == 1
+
+
+def test_launch_rejects_late_recipient(db_session, recipient_resources, client, auth_headers,
+                                      monkeypatch):
+    monkeypatch.setattr("app.workers.tasks.send_campaign.delay", lambda _: None)
+    cid = recipient_resources["campaign"]["id"]
+    response = client.post(f"/api/v1/campaigns/{cid}/dispatch-now", headers=auth_headers)
+    assert response.status_code == 200
+    campaign = db_session.get(Campaign, UUID(cid))
+    other = Contact(user_id=campaign.created_by, full_name="Late member", phone_number="+14155552671")
+    db_session.add(other)
+    db_session.flush()
+    db_session.add(ContactListMember(contact_id=other.id, contact_list_id=campaign.contact_list_id))
+    db_session.add(ConsentRecord(contact_id=other.id, channel_id=campaign.channel_id,
+                                 status="granted", source="form", evidence_reference="late"))
+    db_session.flush()
+    assert delivery_service.get_campaign_recipient_eligibility(db_session, campaign)["eligible_count"] == 2
+    assert delivery_service.prepare_campaign_deliveries(db_session, campaign) == 0
+    assert get_delivery(db_session, cid, other.id) is None
+    preview = client.get(f"/api/v1/campaigns/{cid}/recipients/preview", headers=auth_headers)
+    assert preview.json()["eligible_count"] == 1

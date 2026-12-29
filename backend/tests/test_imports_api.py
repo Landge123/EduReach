@@ -610,7 +610,7 @@ def test_import_confirmation_rejects_another_users_contact_list(
     assert response.json()["detail"] == "Contact list not found"
 
 
-def test_imported_contact_gets_attested_whatsapp_consent(
+def test_imported_contact_does_not_imply_whatsapp_consent(
     client,
     auth_headers,
     stored_upload,
@@ -708,9 +708,4 @@ def test_imported_contact_gets_attested_whatsapp_consent(
         item for item in consent_response.json()
         if item["channel_id"] == channel_id
     ]
-    assert len(records) == 1
-    assert records[0]["status"] == "granted"
-    assert records[0]["source"] == "user_attested_import"
-    assert records[0]["metadata_json"]["attestation_type"] == (
-        "workspace_user_confirmation"
-    )
+    assert records == []

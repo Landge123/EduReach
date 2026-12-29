@@ -88,12 +88,18 @@ class Delivery(Base):
         nullable=False,
     )
 
+    report_status: Mapped[str | None] = mapped_column(String(40))
+    report_reason: Mapped[str | None] = mapped_column(String(300))
+    report_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
     sent_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
     )
 
     __table_args__ = (
+        Index("ix_delivery_report_due", "report_due_at", postgresql_where=text("report_due_at IS NOT NULL")),
+        Index("ix_delivery_request", "provider_message_id"),
         UniqueConstraint(
             "campaign_id",
             "contact_id",

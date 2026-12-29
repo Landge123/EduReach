@@ -18,13 +18,21 @@ class Settings(BaseSettings):
     MSG91_INTEGRATED_NUMBER: str = ""
     MSG91_CREDENTIALS_ENCRYPTION_KEY: str = Field(default="", repr=False, exclude=True)
 
+    FAILURE_WINDOW: int = Field(default=20, ge=1, le=500)
+    FAILURE_PERCENT: int = Field(default=25, ge=1, le=100)
+    DELIVERY_BATCH_SIZE: int = Field(default=100, ge=1, le=1000)
+    DELIVERY_THREADS: int = Field(default=4, ge=1, le=16)
+    SEND_RATE_PER_SECOND: int = Field(default=5, ge=1, le=100)
+    REPORT_BATCH_SIZE: int = Field(default=40, ge=1, le=500)
+    REPORT_WEBHOOK_TOKEN: str = Field(default="", repr=False, exclude=True)
+
     # Delivery recovery
     DELIVERY_PROCESSING_TIMEOUT_MINUTES: int = 30
     DELIVERY_RECOVERY_INTERVAL_SECONDS: int = 300
 
     # Safe retry policy
     DELIVERY_MAX_ATTEMPTS: int = 3
-    DELIVERY_RETRY_BASE_SECONDS: int = 30
+    DELIVERY_RETRY_BASE_SECONDS: int = Field(default=30, ge=1)
     DELIVERY_RETRY_MAX_SECONDS: int = 300
     DELIVERY_RETRY_INTERVAL_SECONDS: int = 30
 

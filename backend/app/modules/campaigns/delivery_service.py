@@ -1,5 +1,9 @@
 ﻿
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import time
+from app.core.rate_limit import get_redis_client
+from app.modules.campaigns.safety import check_campaign
 import logging
 from datetime import datetime, timezone, timedelta
 from uuid import UUID
@@ -16,7 +20,7 @@ from app.models.channel import Channel
 from app.models.contact import Contact
 from app.models.contact_list import ContactList
 from app.models.contact_list_member import ContactListMember
-from app.models.consent import ConsentRecord
+from app.models.consent import AUTOMATIC_SOURCES, ConsentRecord
 from app.models.suppression import Suppression
 from app.models.delivery import Delivery
 
@@ -47,8 +51,23 @@ def prepare_campaign_deliveries(
     db: Session,
     campaign: Campaign,
 ) -> int:
-    eligibility = get_campaign_recipient_eligibility(db, campaign)
-    recipients = eligibility["eligible"]
+    count = freeze_audience(db, campaign)
+    db.commit()
+    return count
+
+
+def freeze_audience(db: Session, campaign: Campaign, recipients=None) -> int:
+    """Persist the launch audience in the caller's transaction, even if empty."""
+    claimed = db.scalar(
+        update(Campaign)
+        .where(Campaign.id == campaign.id, Campaign.audience_frozen.is_(False))
+        .values(audience_frozen=True)
+        .returning(Campaign.id)
+    )
+    if claimed is None:
+        return 0
+    if recipients is None:
+        recipients = get_campaign_recipient_eligibility(db, campaign)["eligible"]
 
     if not recipients:
         return 0
@@ -64,17 +83,16 @@ def prepare_campaign_deliveries(
         for recipient in recipients
     ]
 
-    statement = (
-        insert(Delivery)
-        .values(values)
-        .on_conflict_do_nothing(
-            constraint="uq_deliveries_campaign_contact"
+    # Bound the number of PostgreSQL parameters for large imports.
+    inserted_ids = []
+    for offset in range(0, len(values), 1000):
+        statement = (
+            insert(Delivery)
+            .values(values[offset:offset + 1000])
+            .on_conflict_do_nothing(constraint="uq_deliveries_campaign_contact")
+            .returning(Delivery.id)
         )
-        .returning(Delivery.id)
-    )
-
-    inserted_ids = db.scalars(statement).all()
-    db.commit()
+        inserted_ids.extend(db.scalars(statement).all())
 
     logger.info(
         "Prepared campaign deliveries",
@@ -111,6 +129,7 @@ def _check_current_eligibility(
             Channel.id == ConsentRecord.channel_id,
             Channel.user_id == campaign.created_by,
             ConsentRecord.status == "granted",
+            ConsentRecord.source.not_in(AUTOMATIC_SOURCES),
             ConsentRecord.revoked_at.is_(None),
         )
     )
@@ -209,6 +228,9 @@ def _claim_delivery(delivery_id):
             update(Delivery)
             .where(
                 Delivery.id == delivery_id,
+                exists(select(1).where(
+                    Campaign.id == Delivery.campaign_id, Campaign.status == "running"
+                )),
                 Delivery.status == "pending",
                 (
                     Delivery.next_attempt_at.is_(None)
@@ -259,6 +281,7 @@ def _set_delivery_result(
 
     if status == "sent":
         values["sent_at"] = now
+        values["report_due_at"] = now + timedelta(minutes=1)
 
         if isinstance(response, dict):
             message_id = (
@@ -285,20 +308,40 @@ def _set_delivery_result(
         return updated
 
 
+def _defer_delivery(delivery_id, campaign_id, *, refund=False, **values):
+    # Serialize requeue with cancellation so cancelled campaigns keep no pending rows.
+    with SessionLocal() as db:
+        status = db.scalar(select(Campaign.status).where(
+            Campaign.id == campaign_id
+        ).with_for_update())
+        cancelled = status == "cancelled"
+        if refund:
+            values["attempt_count"] = Delivery.attempt_count - 1
+        result = db.execute(update(Delivery).where(
+            Delivery.id == delivery_id, Delivery.status == "processing"
+        ).values(status="skipped" if cancelled else "pending", **values))
+        db.commit()
+        if not result.rowcount:
+            return "unknown"
+        return "skipped" if cancelled else "retry_scheduled"
+
+
 def _schedule_delivery_retry(
     delivery_id: UUID,
     attempt_count: int,
     error_message: str,
-) -> bool:
+) -> str:
 
     if attempt_count >= settings.DELIVERY_MAX_ATTEMPTS:
-        return _set_delivery_result(
+        updated = _set_delivery_result(
             delivery_id,
             "failed",
             error_message=(
                 f"Retry limit reached. {error_message}"
             ),
         )
+
+        return "failed" if updated else "unknown"
 
     delay_seconds = min(
         settings.DELIVERY_RETRY_BASE_SECONDS
@@ -311,34 +354,9 @@ def _schedule_delivery_retry(
     )
 
     with SessionLocal() as db:
-        result = db.execute(
-            update(Delivery)
-            .where(
-                Delivery.id == delivery_id,
-                Delivery.status == "processing",
-            )
-            .values(
-                status="pending",
-                next_attempt_at=retry_at,
-                error_message=error_message,
-                updated_at=datetime.now(timezone.utc),
-            )
-        )
-
-        updated = result.rowcount > 0
-        db.commit()
-
-    if updated:
-        logger.warning(
-            "Delivery scheduled for retry",
-            extra={
-                "delivery_id": str(delivery_id),
-                "attempt": attempt_count,
-                "retry_delay_seconds": delay_seconds,
-            },
-        )
-
-    return updated
+        campaign_id = db.scalar(select(Delivery.campaign_id).where(Delivery.id == delivery_id))
+    return _defer_delivery(delivery_id, campaign_id, next_attempt_at=retry_at,
+                           error_message=error_message)
 
 
 def process_delivery(delivery_id: UUID) -> str:
@@ -376,7 +394,7 @@ def process_delivery(delivery_id: UUID) -> str:
                     else None
                 )
 
-                provider_client=(
+                provider_client = (
                     get_whatsapp_provider(
                         db,
                         campaign,
@@ -400,6 +418,9 @@ def process_delivery(delivery_id: UUID) -> str:
         )
         return "failed"
 
+    if not campaign_is_running and campaign is not None and campaign.status == "paused":
+        return _defer_delivery(delivery_id, campaign_id, refund=True)
+
     if not campaign_is_running:
         _set_delivery_result(
             delivery_id,
@@ -417,18 +438,14 @@ def process_delivery(delivery_id: UUID) -> str:
         return "skipped"
 
     try:
-        result = asyncio.run(
-        provider_client.send_template(request)
-        )
+        result = asyncio.run(provider_client.send_template(request))
 
     except MSG91RateLimitError as exc:
-        retry_scheduled = _schedule_delivery_retry(
-            delivery_id,
-            attempt_count,
-            str(exc),
-        )
-
-        return "retry_scheduled" if retry_scheduled else "unknown"
+        outcome = _schedule_delivery_retry(delivery_id, attempt_count, str(exc))
+        # Slow all subsequent claims after a provider throttle. Never hold
+        # database transactions open while waiting for this gate.
+        get_redis_client().set("delivery:pace", "cooldown", ex=settings.DELIVERY_RETRY_BASE_SECONDS)
+        return outcome
 
     except MSG91ConnectionError:
         logger.exception(
@@ -520,6 +537,12 @@ def finalize_campaign(
     campaign: Campaign,
 ) -> str:
 
+    current = db.scalar(select(Campaign.status).where(
+        Campaign.id == campaign.id
+    ).with_for_update())
+    if current != "running":
+        return current
+
     counts = db.execute(
         select(
             Delivery.status,
@@ -571,7 +594,7 @@ def _acquire_campaign_lock(campaign_id: UUID):
     The connection must remain open until the campaign execution finishes.
     """
 
-    connection = engine.connect()
+    connection = engine.connect().execution_options(isolation_level="AUTOCOMMIT")
 
     acquired = connection.exec_driver_sql(
         "SELECT pg_try_advisory_lock(hashtextextended(%s, 0))",
@@ -583,6 +606,17 @@ def _acquire_campaign_lock(campaign_id: UUID):
         return None
 
     return connection
+
+
+def _paced_delivery(delivery_id):
+    # One global gate across worker processes and replicas. Fail before claiming
+    # if Redis is unavailable. Each grant expires even if its worker crashes.
+    cache = get_redis_client()
+    interval = (1000 + settings.SEND_RATE_PER_SECOND - 1) // settings.SEND_RATE_PER_SECOND
+    while not cache.set("delivery:pace", "1", nx=True, px=interval):
+        remaining = cache.pttl("delivery:pace")
+        time.sleep(min(1.0, max(0.005, remaining / 1000)))
+    return process_delivery(delivery_id)
 
 
 def run_campaign_delivery(campaign_id: UUID) -> dict:
@@ -616,7 +650,8 @@ def run_campaign_delivery(campaign_id: UUID) -> dict:
                     "campaign_id": str(campaign_id),
                 }
 
-            prepare_campaign_deliveries(db, campaign)
+            if not campaign.audience_frozen:
+                prepare_campaign_deliveries(db, campaign)
 
             now = datetime.now(timezone.utc)
 
@@ -629,7 +664,8 @@ def run_campaign_delivery(campaign_id: UUID) -> dict:
                             Delivery.next_attempt_at.is_(None)
                             | (Delivery.next_attempt_at <= now)
                         ),
-                    )
+                    ).order_by(Delivery.next_attempt_at.asc().nullsfirst(), Delivery.id)
+                    .limit(settings.DELIVERY_BATCH_SIZE)
                 ).all()
             )
 
@@ -642,9 +678,16 @@ def run_campaign_delivery(campaign_id: UUID) -> dict:
             "retry_scheduled": 0,
         }
 
-        for delivery_id in delivery_ids:
-            result = process_delivery(delivery_id)
-            results[result] = results.get(result, 0) + 1
+        with ThreadPoolExecutor(max_workers=settings.DELIVERY_THREADS) as pool:
+            for offset in range(0, len(delivery_ids), settings.FAILURE_WINDOW):
+                with SessionLocal() as db:
+                    if check_campaign(db, campaign_id) or db.scalar(
+                        select(Campaign.status).where(Campaign.id == campaign_id)
+                    ) != "running":
+                        break
+                group = delivery_ids[offset:offset + settings.FAILURE_WINDOW]
+                for result in pool.map(_paced_delivery, group):
+                    results[result] += 1
 
         with SessionLocal() as db:
             campaign = db.get(Campaign, campaign_id)
@@ -657,6 +700,7 @@ def run_campaign_delivery(campaign_id: UUID) -> dict:
         return {
             "campaign_id": str(campaign_id),
             "status": final_status,
+            "continue": final_status == "running" and len(delivery_ids) == settings.DELIVERY_BATCH_SIZE,
             "results": results,
         }
 
@@ -714,8 +758,8 @@ def recover_stale_deliveries() -> dict:
             campaign = db.get(Campaign, campaign_id)
 
             if campaign is not None and campaign.status == "running":
-                finalize_campaign(db, campaign)
-                finalized_campaigns += 1
+                if finalize_campaign(db, campaign) in {"completed", "failed"}:
+                    finalized_campaigns += 1
 
         db.commit()
 
@@ -735,14 +779,35 @@ def recover_stale_deliveries() -> dict:
     }
 
 
+def start_due_campaigns() -> None:
+    now = datetime.now(timezone.utc)
+    due = (
+        Campaign.status == "scheduled",
+        Campaign.auto_dispatch.is_(True),
+        Campaign.scheduled_at <= now,
+    )
+    with SessionLocal() as db:
+        ids = db.scalars(select(Campaign.id).where(*due)).all()
+
+    for campaign_id in ids:
+        try:
+            with SessionLocal() as db:
+                campaign = db.scalar(
+                    select(Campaign).where(Campaign.id == campaign_id, *due)
+                    .with_for_update(skip_locked=True)
+                )
+                if campaign is None:
+                    continue
+                freeze_audience(db, campaign)
+                campaign.status = "running"
+                db.commit()
+        except Exception:
+            logger.exception("Scheduled launch failed", extra={"campaign_id": str(campaign_id)})
+
+
 def reconcile_running_campaigns() -> dict:
-    """
-    Requeue running campaigns periodically.
-
-    Advisory locks make this safe when an earlier task is still active.
-    This also recovers campaigns whose original Redis enqueue failed.
-    """
-
+    """Launch due schedules and recover running campaigns after broker failures."""
+    start_due_campaigns()
     with SessionLocal() as db:
         campaign_ids = list(
             db.scalars(

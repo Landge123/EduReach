@@ -294,3 +294,21 @@ def test_revoke_consent_revokes_all_active_grants(
     assert len(records) == 2
     assert all(r.status == "revoked" for r in records)
     assert all(r.revoked_at is not None for r in records)
+
+
+@pytest.mark.parametrize("evidence", [None, "", "  "])
+def test_consent_requires_evidence(client, auth_headers, consent_resources, evidence):
+    payload = consent_payload(consent_resources)
+    payload["evidence_reference"] = evidence
+    assert client.post("/api/v1/consents/", headers=auth_headers, json=payload).status_code == 422
+
+
+def test_phone_change_revokes_grant(client, auth_headers, consent_resources):
+    create_test_consent(client, auth_headers, consent_resources)
+    contact_id = consent_resources["contact_id"]
+    response = client.patch(f"/api/v1/contacts/{contact_id}", headers=auth_headers,
+                            json={"phone_number": "+14155552671"})
+    assert response.status_code == 200
+    records = client.get(f"/api/v1/consents/contact/{contact_id}", headers=auth_headers).json()
+    assert records[0]["status"] == "revoked"
+    assert records[0]["revoked_at"] is not None

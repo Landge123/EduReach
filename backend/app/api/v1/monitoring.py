@@ -77,7 +77,7 @@ def _get_worker_status() -> dict:
         }
 
 
-def _get_status_counts(db: Session, model) -> dict:
+def _get_status_counts(db: Session, model, owner_id) -> dict:
     """
     Return a status-to-count dictionary for a model.
     """
@@ -85,6 +85,9 @@ def _get_status_counts(db: Session, model) -> dict:
         select(
             model.status,
             func.count(model.id),
+        ).where(
+            Campaign.created_by == owner_id if model is Campaign else
+            Delivery.campaign_id.in_(select(Campaign.id).where(Campaign.created_by == owner_id))
         ).group_by(model.status)
     ).all()
 
@@ -113,8 +116,8 @@ def monitoring_overview(
     Requires an authenticated user.
     """
     try:
-        delivery_metrics = _get_status_counts(db, Delivery)
-        campaign_metrics = _get_status_counts(db, Campaign)
+        delivery_metrics = _get_status_counts(db, Delivery, current_user.id)
+        campaign_metrics = _get_status_counts(db, Campaign, current_user.id)
 
     except Exception:
         db.rollback()
@@ -139,3 +142,13 @@ def monitoring_overview(
         "deliveries": delivery_metrics,
         "campaigns": campaign_metrics,
     }
+
+@router.get("/pipeline")
+def pipeline(current_user=Depends(get_current_user)):
+    from app.core.rate_limit import get_redis_client
+    from redis.exceptions import RedisError
+    try:
+        alive = get_redis_client().get("monitor:pipeline") == "ok"
+    except RedisError:
+        alive = False
+    return {"status": "healthy" if alive else "unconfirmed"}

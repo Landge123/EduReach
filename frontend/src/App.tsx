@@ -232,7 +232,7 @@ function LoginPage() {
             performance from one central workspace.
           </p>
           <div className="login-aside-line" />
-          <span className="login-aside-caption">EDUREACH Â· MARKETING PLATFORM</span>
+          <span className="login-aside-caption">EDUREACH &middot; MARKETING PLATFORM</span>
         </div>
       </aside>
     </main>
@@ -323,7 +323,7 @@ function AppLayout() {
             </div>
           </div>
 
-          <div className="sidebar-version">EDUREACH Â· LOCAL WORKSPACE</div>
+          <div className="sidebar-version">EDUREACH &middot; WORKSPACE</div>
         </div>
       </aside>
 
@@ -647,7 +647,7 @@ function DashboardPage() {
                       <td className="muted-cell">
                         {campaign.created_at
                           ? new Date(String(campaign.created_at)).toLocaleDateString()
-                          : 'â€”'}
+                          : 'No date'}
                       </td>
                     </tr>
                   ))}
@@ -736,7 +736,7 @@ function DashboardPage() {
                 </div>
                 <div className="activity-main">
                   <strong>Delivery {String(delivery.id || '').slice(0, 8) || `#${index + 1}`}</strong>
-                  <span>Campaign {String(delivery.campaign_id || 'â€”')}</span>
+                  <span>{delivery.campaign_id ? `Campaign ${delivery.campaign_id}` : 'Campaign unavailable'}</span>
                 </div>
                 <StatusBadge status={getStatus(delivery)} />
               </div>
@@ -767,7 +767,9 @@ function MetricCard({
         <span>{title}</span>
         <div className="metric-icon"><Icon size={19} /></div>
       </div>
-      <div className="metric-value">{loading ? 'â€”' : value}</div>
+      <div className="metric-value" aria-busy={loading}>
+        {loading ? <span className="metric-placeholder" role="status"><span className="sr-only">Loading value</span></span> : value}
+      </div>
       <div className="metric-detail">{detail}</div>
     </section>
   )
@@ -824,7 +826,7 @@ function ProtectedRoutes() {
         <Route path="campaigns" element={<CampaignsPage />} />
         <Route path="integrations" element={<IntegrationsPage />} />
         <Route path="analytics" element={
-          <Suspense fallback={<p role="status">Loading analytics?</p>}>
+          <Suspense fallback={<p role="status">Loading analytics...</p>}>
             <AnalyticsPage />
           </Suspense>
         } />

@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useState, type FormEvent } from 'react'
+﻿import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   AlertCircle, Plus, RefreshCw, Search, Users, UserPlus, FileUp,
   List, Trash2, Edit3, X, CheckCircle2, ShieldCheck
@@ -132,6 +132,95 @@ function ConsentDialog({ contact, close }: { contact: Contact; close: (notice?: 
   )
 }
 
+function MemberPicker({ contacts, list, close, added }: {
+  contacts: Contact[]
+  list: ContactList
+  close: () => void
+  added: (count: number) => void
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [query, setQuery] = useState('')
+  const [selected, setSelected] = useState(() => new Set<string>())
+  const [limit, setLimit] = useState(50)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    const el = dialog.current!
+    el.showModal()
+    return () => el.close()
+  }, [])
+  const matches = useMemo(() => {
+    const term = query.trim().toLowerCase()
+    return contacts.filter(c => [c.full_name, c.phone_number, c.email].some(
+      value => !term || value?.toLowerCase().includes(term),
+    ))
+  }, [contacts, query])
+  const all = matches.length > 0 && matches.every(c => selected.has(c.id))
+
+  function toggle(items: Contact[], include: boolean) {
+    const next = new Set(selected)
+    for (const item of items) {
+      if (include) next.add(item.id)
+      else next.delete(item.id)
+    }
+    setSelected(next)
+    setError('')
+  }
+
+  async function save() {
+    if (!selected.size || busy || selected.size > 10000) return
+    setBusy(true)
+    try {
+      const result = await api.post('/api/v1/contact-lists/' + list.id + '/contacts/bulk',
+        { contact_ids: Array.from(selected) }, { timeout: 90000 })
+      added(result.data.added)
+    } catch (err) {
+      setError(getApiError(err))
+      setBusy(false)
+    }
+  }
+
+  return (
+    <dialog ref={dialog} className="module-modal member-picker" aria-labelledby="picker-title"
+      onCancel={event => { event.preventDefault(); if (!busy) close() }}>
+      <div className="module-modal-heading">
+        <div><span className="eyebrow">CONTACT LIST</span><h2 id="picker-title">Add contacts to {list.name}</h2></div>
+        <button className="modal-close" disabled={busy} aria-label="Close" onClick={close}><X size={18}/></button>
+      </div>
+      <input type="search" className="picker-search" aria-label="Search available contacts"
+        placeholder="Search by name, phone or email" value={query}
+        onChange={e => { setQuery(e.target.value); setLimit(50) }} />
+      <div className="picker-controls">
+        <label><input type="checkbox" checked={all} disabled={busy || !matches.length}
+          onChange={e => toggle(matches, e.target.checked)} />
+          {query.trim() ? 'Select all matches' : 'Select all'} ({matches.length})</label>
+        <button type="button" disabled={busy || !selected.size} onClick={() => toggle(contacts, false)}>Clear selection</button>
+      </div>
+      <div className="picker-results">
+        {!matches.length && <p>{contacts.length ? 'No matching contacts.' : 'All active contacts are already in this list.'}</p>}
+        {matches.slice(0, limit).map(c => (
+          <label key={c.id}>
+            <input type="checkbox" checked={selected.has(c.id)} disabled={busy}
+              onChange={e => toggle([c], e.target.checked)} />
+            <span>{c.full_name || c.phone_number || c.email}
+              <small>{[c.full_name && c.phone_number, (c.full_name || c.phone_number) && c.email].filter(Boolean).join(' / ')}</small>
+            </span>
+          </label>
+        ))}
+        {matches.length > limit && <button className="secondary-button" onClick={() => setLimit(limit + 50)}>Show more</button>}
+      </div>
+      {error && <p role="alert" className="error-banner">{error}</p>}
+      {selected.size > 10000 && <p role="alert">Select up to 10,000 contacts at once. Use search to narrow the selection.</p>}
+      <div className="modal-actions">
+        <button disabled={busy} className="secondary-button" onClick={close}>Cancel</button>
+        <button disabled={busy || !selected.size || selected.size > 10000} className="primary-button" onClick={() => void save()}>
+          {busy ? 'Adding...' : 'Add ' + selected.size + ' to list'}
+        </button>
+      </div>
+    </dialog>
+  )
+}
+
 export default function ContactsPage() {
   const [optIn, setOptIn] = useState('')
   const [consentContact, setConsentContact] = useState<Contact | null>(null)
@@ -147,7 +236,9 @@ export default function ContactsPage() {
   const [showListForm, setShowListForm] = useState(false)
   const [showImportModal, setShowImportModal] = useState(false)
   const [editing, setEditing] = useState<Contact | null>(null)
-  const [selectedContact, setSelectedContact] = useState('')
+  const [picker, setPicker] = useState(false)
+  const [loadedList, setLoadedList] = useState('')
+  const request = useRef(0)
   const [memberIds, setMemberIds] = useState<string[]>([])
 
   const [contactForm, setContactForm] = useState({
@@ -198,6 +289,8 @@ export default function ContactsPage() {
   }, [])
 
   async function loadMembers(listId: string) {
+    const ticket = ++request.current
+    setLoadedList('')
     setActiveList(listId)
     setMemberIds([])
     if (!listId) return
@@ -205,6 +298,8 @@ export default function ContactsPage() {
       const response = await api.get(
         `/api/v1/contact-lists/${listId}/contacts`,
       )
+      if (ticket !== request.current) return
+      setLoadedList(listId)
       const members = rows<Record<string, unknown>>(response.data)
       setMemberIds(members.map((item) => String(item.id || item.contact_id || '')))
     } catch (err) {
@@ -212,16 +307,17 @@ export default function ContactsPage() {
     }
   }
 
+  const memberSet = useMemo(() => new Set(memberIds), [memberIds])
   const visibleContacts = useMemo(() => {
     const term = search.trim().toLowerCase()
     return contacts.filter((contact) => {
       const matchesSearch = !term || [
         contact.full_name, contact.phone_number, contact.email,
       ].some((value) => String(value || '').toLowerCase().includes(term))
-      const matchesList = !activeList || memberIds.includes(contact.id)
+      const matchesList = !activeList || memberSet.has(contact.id)
       return matchesSearch && matchesList
     })
-  }, [contacts, search, activeList, memberIds])
+  }, [contacts, search, activeList, memberSet])
 
   function openCreateContact() {
     setEditing(null)
@@ -312,24 +408,6 @@ export default function ContactsPage() {
     }
   }
 
-  async function addToList() {
-    if (!activeList || !selectedContact) return
-    setSaving(true)
-    setError('')
-    try {
-      await api.post(`/api/v1/contact-lists/${activeList}/contacts`, {
-        contact_id: selectedContact,
-      })
-      setNotice('Contact added to the selected list.')
-      setSelectedContact('')
-      await loadMembers(activeList)
-    } catch (err) {
-      setError(getApiError(err))
-    } finally {
-      setSaving(false)
-    }
-  }
-
   async function removeFromList(contact: Contact) {
     if (!activeList) return
     if (!window.confirm('Remove this contact from the selected list?')) return
@@ -412,14 +490,8 @@ export default function ContactsPage() {
           <div className="list-member-toolbar">
             <span>Viewing members of <strong>{lists.find(l => l.id === activeList)?.name}</strong></span>
             <div>
-              <select value={selectedContact} onChange={event => setSelectedContact(event.target.value)}>
-                <option value="">Choose a contact to add</option>
-                {contacts.filter(c => !memberIds.includes(c.id)).map(c => (
-                  <option key={c.id} value={c.id}>{c.full_name || c.phone_number || c.email || c.id}</option>
-                ))}
-              </select>
-              <button className="secondary-button" onClick={() => void addToList()} disabled={!selectedContact || saving}>
-                <UserPlus size={14} /> Add to list
+              <button className="secondary-button" onClick={() => setPicker(true)} disabled={loadedList !== activeList || loading}>
+                <UserPlus size={14} /> Add contacts
               </button>
             </div>
           </div>
@@ -488,11 +560,29 @@ export default function ContactsPage() {
         if (message) setNotice(message)
       }} />}
 
+      {picker && lists.filter(l => l.id === activeList).map(list => (
+        <MemberPicker key={list.id} list={list}
+          contacts={contacts.filter(c => c.is_active && !memberSet.has(c.id))}
+          close={() => setPicker(false)}
+          added={count => {
+            setPicker(false)
+            setSearch('')
+            setError('')
+            setNotice(count + (count === 1 ? ' contact added to ' : ' contacts added to ') + list.name + '.')
+            void loadMembers(list.id)
+          }} />
+      ))}
       {showImportModal && (
         <ContactImportModal
           lists={lists}
+          activeList={activeList}
           onClose={() => setShowImportModal(false)}
-          onImported={(message) => { setNotice(message); void refreshData() }}
+          onImported={(message, listId) => {
+            setNotice(message)
+            setSearch('')
+            void refreshData()
+            void loadMembers(listId || '')
+          }}
         />
       )}
 

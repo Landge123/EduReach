@@ -12,6 +12,7 @@ from app.modules.contacts.contact_list_service import (
     update_contact_list,
     delete_contact_list,
     add_contact_to_list,
+    add_contacts_to_list,
     remove_contact_from_list,
     get_contacts_in_list,
 )
@@ -21,6 +22,7 @@ from app.schemas.contact_list import (
     ContactListUpdate,
     ContactListResponse,
     ContactListMemberAdd,
+    ContactListBulkAdd,
 )
 
 
@@ -195,3 +197,13 @@ def remove_contact(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(exc),
         )
+
+
+@router.post("/{contact_list_id}/contacts/bulk")
+def add_members(contact_list_id: UUID, data: ContactListBulkAdd,
+                db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    try:
+        return add_contacts_to_list(db, contact_list_id, data.contact_ids, current_user.id)
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(404, str(exc)) from exc

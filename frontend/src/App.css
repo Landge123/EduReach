@@ -2883,7 +2883,7 @@ td strong {
 .import-mapping-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .import-mapping-grid label { display: flex; flex-direction: column; gap: 7px; font-size: 11px; font-weight: 600; }
 .import-mapping-grid label span { color: var(--muted); font-size: 10px; font-weight: 400; }
-.import-mapping-grid select, .import-list-select select { width: 100%; min-height: 38px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--text); font: inherit; }
+.import-mapping-grid select, .import-list-select input, .import-list-select select { width: 100%; min-height: 38px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--text); font: inherit; }
 .import-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; margin: 14px 0; }
 .import-stats > div, .import-result-grid > div { display: flex; flex-direction: column; gap: 5px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
 .import-stats strong, .import-result-grid strong { font-size: 19px; font-variant-numeric: tabular-nums; }
@@ -3114,3 +3114,17 @@ textarea:focus-visible {
   }
 }
 
+
+dialog.member-picker { margin: auto; width: min(530px, 94vw); color: var(--ink); font-size: 13px; }
+.member-picker::backdrop { background: #10182780; }
+.member-picker h2 { overflow-wrap: anywhere; }
+.picker-search { width: 100%; padding: 11px; border-radius: 7px; border: 1px solid #d5dfed; font: inherit; }
+.picker-controls, .picker-controls label, .picker-results label { display: flex; align-items: center; gap: 10px; }
+.picker-controls { justify-content: space-between; flex-wrap: wrap; padding: 16px 0; font-weight: 600; }
+.picker-controls button { color: #2858c7; background: transparent; border: 0; cursor: pointer; font: inherit; }
+.picker-controls button:disabled { opacity: .5; cursor: default; }
+.picker-results { max-height: 42vh; overflow-y: auto; margin-bottom: 18px; }
+.picker-results label { border-top: 1px solid var(--line); padding: 12px 4px; cursor: pointer; overflow-wrap: anywhere; }
+.picker-results label:hover, .picker-results label:has(:checked) { background: #edf4ff; }
+.member-picker input[type=checkbox] { width: 16px; height: 16px; flex-shrink: 0; accent-color: #2858c7; }
+.picker-results small { display: block; color: #546783; margin-top: 3px; }

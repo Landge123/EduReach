@@ -76,7 +76,9 @@ def stored_upload(monkeypatch, tmp_path):
     return tmp_path
 
 
+@pytest.mark.parametrize("create_group", [True, False])
 def test_import_upload_preview_and_confirm(
+    create_group,
     client,
     auth_headers,
     stored_upload,
@@ -88,6 +90,7 @@ def test_import_upload_preview_and_confirm(
     csv_content = (
         "Name,Phone,Email\n"
         f"Asha Sharma,{phone},asha_{uuid.uuid4().hex[:6]}@example.com\n"
+        f"Second Contact,{second_phone},other_{uuid.uuid4().hex[:6]}@example.com\n"
         f"Duplicate Contact,{duplicate_phone},duplicate_{uuid.uuid4().hex[:6]}@example.com\n"
         "Missing Contact,,\n"
     )
@@ -107,7 +110,7 @@ def test_import_upload_preview_and_confirm(
     assert upload_response.status_code == 201, upload_response.text
     upload = upload_response.json()
 
-    assert upload["total_records"] == 3
+    assert upload["total_records"] == 4
     assert set(upload["available_columns"]) == {"Name", "Phone", "Email"}
 
     mapping = {
@@ -127,12 +130,19 @@ def test_import_upload_preview_and_confirm(
     assert preview_response.status_code == 200, preview_response.text
     preview = preview_response.json()
 
-    assert preview["total_records"] == 3
-    assert preview["valid_records"] == 1
+    assert preview["total_records"] == 4
+    assert preview["valid_records"] == 2
     assert preview["duplicate_records"] == 1
     assert preview["invalid_records"] == 1
-    assert len(preview["records"]) == 3
+    assert len(preview["records"]) == 4
 
+    if create_group:
+        for invalid in ({"new_list_name": "  "},
+                        {"new_list_name": "Group", "contact_list_id": str(uuid.uuid4())}):
+            rejected = client.post(f"/api/v1/imports/{upload['id']}/confirm",
+                                   headers=auth_headers, json={**mapping, **invalid})
+            assert rejected.status_code == 422
+        mapping["new_list_name"] = "  Workshop group  "
     confirm_response = client.post(
         f"/api/v1/imports/{upload['id']}/confirm",
         headers=auth_headers,
@@ -143,9 +153,16 @@ def test_import_upload_preview_and_confirm(
     result = confirm_response.json()
 
     assert result["status"] == "imported"
-    assert result["created"] == 1
+    assert result["created"] == 2
     assert result["skipped_duplicates"] == 1
     assert result["skipped_invalid"] == 1
+
+    if create_group:
+        assert result["contact_list"] == "Workshop group"
+        path = f"/api/v1/contact-lists/{result['contact_list_id']}/contacts"
+        assert len(client.get(path, headers=auth_headers).json()) == result["created"]
+    else:
+        assert result["contact_list_id"] is None
 
     second_confirm = client.post(
         f"/api/v1/imports/{upload['id']}/confirm",

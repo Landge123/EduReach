@@ -13,8 +13,9 @@ interface ContactList {
 
 interface Props {
   lists: ContactList[]
+  activeList: string
   onClose: () => void
-  onImported: (message: string) => void
+  onImported: (message: string, listId: string | null) => void
 }
 
 interface UploadResult {
@@ -53,6 +54,7 @@ interface ImportResult {
   skipped_invalid: number
   total_records: number
   contact_list: string | null
+  contact_list_id: string | null
 }
 
 type Mapping = {
@@ -77,6 +79,7 @@ function formatSize(bytes: number) {
 
 export default function ContactImportModal({
   lists,
+  activeList,
   onClose,
   onImported,
 }: Props) {
@@ -90,7 +93,11 @@ export default function ContactImportModal({
     phone_number: '',
     email: '',
   })
-  const [contactListId, setContactListId] = useState('')
+  const [contactListId, setContactListId] = useState(activeList || 'new')
+  const [newName, setNewName] = useState('')
+  const creatingGroup = contactListId === 'new'
+  const groupName = creatingGroup ? newName.trim() : lists.find(l => l.id === contactListId)?.name
+  const duplicateName = creatingGroup && lists.some(l => l.name === groupName)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [dragging, setDragging] = useState(false)
@@ -107,6 +114,7 @@ export default function ContactImportModal({
     setError('')
     setPreview(null)
     setUpload(null)
+    setNewName(selected?.name.replace(/\.[^.]+$/, '').slice(0, 150) || '')
     setMapping({ full_name: '', phone_number: '', email: '' })
 
     if (!selected) {
@@ -195,10 +203,10 @@ export default function ContactImportModal({
   }
 
   async function confirmImport() {
-    if (!upload || !preview || optIn === 'loading') return
+    if (!upload || !preview || optIn === 'loading' || busy || (creatingGroup && (!groupName || duplicateName))) return
 
     if (!window.confirm(
-      `Import ${preview.valid_records.toLocaleString('en-IN')} valid contacts? Invalid records and duplicates will be skipped.`,
+      `Import ${preview.valid_records.toLocaleString('en-IN')} valid contacts${groupName ? ' into ' + groupName : ''}? Invalid records and duplicates will be skipped.`,
     )) return
 
     setBusy(true)
@@ -211,13 +219,15 @@ export default function ContactImportModal({
           confirm: true,
           whatsapp_opt_in_channel_id: optIn || null,
           column_mapping: mapping,
-          contact_list_id: contactListId || null,
+          contact_list_id: creatingGroup ? null : contactListId || null,
+          new_list_name: creatingGroup ? groupName : null,
         },
       )
 
       setCompleted(response.data)
       onImported(
         `Import completed: ${response.data.created} contacts created, ${response.data.skipped_duplicates} duplicates skipped, ${response.data.skipped_invalid} invalid records skipped.`,
+        response.data.contact_list_id,
       )
     } catch (err) {
       setError(getApiError(err))
@@ -409,13 +419,23 @@ export default function ContactImportModal({
                 </div>
 
                 <label className="import-list-select">
-                  <span><Users size={15} /> Add imported contacts to a list (optional)</span>
-                  <select value={contactListId} onChange={(event) => setContactListId(event.target.value)}>
-                    <option value="">Do not assign to a list</option>
+                  <span><Users size={15} /> Group imported contacts</span>
+                  <select disabled={busy} value={contactListId} onChange={(event) => setContactListId(event.target.value)}>
+                    <option value="new">Create new group</option>
+                    <option value="">No group</option>
                     {lists.map((list) => <option key={list.id} value={list.id}>{list.name}</option>)}
                   </select>
                 </label>
 
+                {creatingGroup && (
+                  <label className="import-list-select">
+                    Group name
+                    <input required disabled={busy} maxLength={150} value={newName}
+                      placeholder="Enter a group name" onChange={event => setNewName(event.target.value)} />
+                    {duplicateName && <span role="alert">This list already exists. Select it above or change the name.</span>}
+                  </label>
+                )}
+                <p className="form-hint">Groups appear under Contact lists and can be selected for campaigns.</p>
                 <WhatsAppOptIn value={optIn} onChange={setOptIn} />
                 <div className="import-note">
                   <AlertCircle size={16} />
@@ -424,7 +444,7 @@ export default function ContactImportModal({
 
                 <div className="modal-actions">
                   <button type="button" className="secondary-button" onClick={() => setPreview(null)} disabled={busy}>Back to mapping</button>
-                  <button type="button" className="primary-button" onClick={() => void confirmImport()} disabled={busy || optIn === 'loading' || preview.valid_records === 0}>
+                  <button type="button" className="primary-button" onClick={() => void confirmImport()} disabled={busy || optIn === 'loading' || preview.valid_records === 0 || (creatingGroup && (!groupName || duplicateName))}>
                     {busy ? 'Importing...' : `Import ${preview.valid_records.toLocaleString('en-IN')} contacts`}
                   </button>
                 </div>

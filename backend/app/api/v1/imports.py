@@ -2,7 +2,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
-from pydantic import BaseModel, EmailStr, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, EmailStr, TypeAdapter, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -42,6 +42,7 @@ class PreviewRequest(BaseModel):
 
 
 class ConfirmRequest(BaseModel):
+    new_list_name: str | None = Field(default=None, min_length=1, max_length=150)
     whatsapp_opt_in_channel_id: UUID | None = None
     column_mapping: ColumnMapping
     contact_list_id: UUID | None = None
@@ -52,13 +53,12 @@ def _get_owned_upload(
     db: Session,
     upload_id: UUID,
     user: User,
+    *, lock: bool = False,
 ) -> ImportUpload:
-    upload = db.scalar(
-        select(ImportUpload).where(
-            ImportUpload.id == upload_id,
-            ImportUpload.uploaded_by == user.id,
-        )
+    query = select(ImportUpload).where(
+        ImportUpload.id == upload_id, ImportUpload.uploaded_by == user.id,
     )
+    upload = db.scalar(query.with_for_update() if lock else query)
 
     if not upload:
         raise HTTPException(status_code=404, detail="Import upload not found")
@@ -423,7 +423,7 @@ def confirm_import(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    upload = _get_owned_upload(db, upload_id, current_user)
+    upload = _get_owned_upload(db, upload_id, current_user, lock=True)
 
     if not payload.confirm:
         raise HTTPException(
@@ -437,6 +437,9 @@ def confirm_import(
             detail="This import has already been completed",
         )
 
+    new_name = (payload.new_list_name or "").strip()
+    if payload.new_list_name is not None and (not new_name or payload.contact_list_id):
+        raise HTTPException(422, "Choose one existing list or provide a new group name.")
     contact_list = None
 
     if payload.contact_list_id:
@@ -488,6 +491,16 @@ def confirm_import(
     ]
 
     try:
+        if new_name:
+            if not contacts_to_create:
+                raise HTTPException(409, "No new contacts to group. Preview the file again.")
+            contact_list = ContactList(user_id=current_user.id, name=new_name)
+            db.add(contact_list)
+            try:
+                db.flush()
+            except IntegrityError as exc:
+                db.rollback()
+                raise HTTPException(409, "Group name already exists. Select that list or choose a new name.") from exc
         db.add_all(contacts_to_create)
         db.flush()
         record_new_opt_ins(
@@ -529,6 +542,7 @@ def confirm_import(
         "created": len(contacts_to_create),
         "skipped_duplicates": duplicate_count,
         "skipped_invalid": invalid_count,
+        "contact_list_id": str(contact_list.id) if contact_list else None,
         "contact_list": contact_list.name if contact_list else None,
         "message": "Contact import completed",
     }

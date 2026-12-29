@@ -295,3 +295,19 @@ def test_contact_lists_without_authentication(client):
     response = client.get("/api/v1/contact-lists/")
 
     assert response.status_code == 401
+
+
+def test_bulk_membership(client, auth_headers, contact_id):
+    group = create_contact_list(client, auth_headers)
+    path = f"/api/v1/contact-lists/{group['id']}/contacts"
+    other = client.post("/api/v1/contacts/", headers=auth_headers, json={
+        "full_name": "Second contact", "email": f"{uuid.uuid4().hex}@example.com",
+    }).json()["id"]
+    def add(ids):
+        return client.post(path + "/bulk", json={"contact_ids": ids}, headers=auth_headers)
+    assert add([]).status_code == 422
+    assert add([contact_id, str(uuid.uuid4())]).status_code == 404
+    assert client.get(path, headers=auth_headers).json() == []
+    assert add([contact_id, other, contact_id]).json() == {"added": 2, "already_members": 0}
+    assert add([other, contact_id]).json() == {"added": 0, "already_members": 2}
+    assert {c["id"] for c in client.get(path, headers=auth_headers).json()} == {contact_id, other}

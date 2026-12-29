@@ -26,3 +26,7 @@ class ContactListResponse(BaseModel):
 
 class ContactListMemberAdd(BaseModel):
     contact_id: UUID
+
+
+class ContactListBulkAdd(BaseModel):
+    contact_ids: list[UUID] = Field(min_length=1, max_length=10000)

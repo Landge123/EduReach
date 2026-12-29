@@ -1,4 +1,5 @@
 ﻿from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -206,3 +207,27 @@ def get_contacts_in_list(
     )
 
     return list(db.scalars(query).all())
+
+
+def add_contacts_to_list(db: Session, contact_list_id, contact_ids, user_id):
+    ids = set(contact_ids)
+    group = db.scalar(select(ContactList.id).where(
+        ContactList.id == contact_list_id, ContactList.user_id == user_id,
+    ).with_for_update(read=True))
+    if group is None:
+        raise ValueError("Contact list not found")
+    owned = db.scalars(select(Contact.id).where(
+        Contact.id.in_(ids), Contact.user_id == user_id, Contact.is_active.is_(True),
+    ).order_by(Contact.id).with_for_update(read=True)).all()
+    if len(owned) != len(ids):
+        raise ValueError("Some contacts are unavailable. Refresh the contact list.")
+    added = 0
+    for start in range(0, len(owned), 500):
+        statement = insert(ContactListMember).values([
+            {"contact_id": cid, "contact_list_id": group} for cid in owned[start:start + 500]
+        ]).on_conflict_do_nothing(
+            index_elements=["contact_id", "contact_list_id"]
+        ).returning(ContactListMember.id)
+        added += len(db.scalars(statement).all())
+    db.commit()
+    return {"added": added, "already_members": len(ids) - added}

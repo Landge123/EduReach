@@ -212,13 +212,37 @@ def test_campaign_without_authentication(client):
     assert response.status_code == 401
 
 
-def test_schedule_campaign(client, auth_headers, campaign_resources):
+def test_empty_schedule_stays_draft(client, auth_headers, campaign_resources):
     campaign = create_test_campaign(
         client,
         auth_headers,
         campaign_resources,
     )
 
+    path = f"/api/v1/campaigns/{campaign['id']}"
+    result = client.patch(path + "/schedule", headers=auth_headers,
+                          json={"scheduled_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()})
+    assert result.status_code == 400
+    assert "empty" in result.json()["detail"]
+    assert client.get(path, headers=auth_headers).json()["status"] == "draft"
+
+
+def test_schedule_rechecks_consent(client, auth_headers, db_session, recipient_resources):
+    path = f"/api/v1/campaigns/{recipient_resources['campaign']['id']}"
+    assert client.get(path + "/recipients/preview", headers=auth_headers).json()["eligible_count"] == 1
+    grant = db_session.query(ConsentRecord).filter_by(contact_id=recipient_resources["contact_id"]).one()
+    grant.revoked_at = datetime.now(timezone.utc)
+    grant.status = "revoked"
+    db_session.commit()
+    result = client.patch(path + "/schedule", headers=auth_headers,
+                          json={"scheduled_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()})
+    assert result.status_code == 400
+    assert "consent" in result.json()["detail"]
+    assert client.get(path, headers=auth_headers).json()["status"] == "draft"
+
+
+def test_schedule_campaign(client, auth_headers, recipient_resources):
+    campaign = recipient_resources["campaign"]
     scheduled_at = (
         datetime.now(timezone.utc) + timedelta(days=1)
     ).isoformat()
@@ -285,16 +309,8 @@ def test_schedule_campaign_without_timezone(
     assert "timezone" in response.json()["detail"]
 
 
-def test_schedule_already_scheduled_campaign(
-    client,
-    auth_headers,
-    campaign_resources,
-):
-    campaign = create_test_campaign(
-        client,
-        auth_headers,
-        campaign_resources,
-    )
+def test_schedule_already_scheduled_campaign(client, auth_headers, recipient_resources):
+    campaign = recipient_resources["campaign"]
 
     scheduled_at = (
         datetime.now(timezone.utc) + timedelta(days=1)

@@ -405,6 +405,8 @@ def _retry_plan(db, campaign_id, user_id, *, lock=False):
         raise HTTPException(409, "Check the sender account and active channel.")
     deliveries = select(Delivery).where(Delivery.campaign_id == campaign.id).order_by(Delivery.id)
     records = db.scalars(deliveries.with_for_update() if lock else deliveries).all()
+    if not records:
+        raise HTTPException(409, "There are no delivery attempts to retry. Check the list and consent, then open Analytics to create a new draft.")
     eligible = get_campaign_recipient_eligibility(db, campaign, frozen_only=True)
     phones = {item["contact_id"]: item["phone_number"] for item in eligible["eligible"]}
     # Only definite rejections. Never retry accepted, uncertain or reported messages.

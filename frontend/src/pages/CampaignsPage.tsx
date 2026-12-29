@@ -128,6 +128,22 @@ function TemplatePicker({ accountId, choose }: {
   </div>
 }
 
+function ExclusionSummary({ preview }: { preview: Eligibility }) {
+  const reasons = new Map<string, number>()
+  for (const item of preview.excluded) {
+    if (Array.isArray(item.reasons)) {
+      for (const reason of item.reasons) reasons.set(reason, (reasons.get(reason) ?? 0) + 1)
+    }
+  }
+  const labels: Record<string, string> = {
+    missing_or_revoked_consent: 'Missing or revoked WhatsApp consent. Open Contacts > Manage consent and record only a verified opt-in for this channel.',
+    invalid_phone_number: 'Invalid or missing phone number.',
+    suppressed: 'Suppressed for this channel.',
+    inactive_contact: 'Inactive contact.',
+  }
+  return <>{Array.from(reasons, ([key, count]) => <p key={key}>{count} &middot; {labels[key] || key}</p>)}</>
+}
+
 export default function CampaignsPage() {
   const [campaigns, setCampaigns] = useState<Campaign[]>([])
   const [lists, setLists] = useState<ContactList[]>([])
@@ -142,6 +158,7 @@ export default function CampaignsPage() {
   const [search, setSearch] = useState('')
   const [showForm, setShowForm] = useState(false)
   const [scheduleTarget, setScheduleTarget] = useState<Campaign | null>(null)
+  const [schedulePreview, setSchedulePreview] = useState<Eligibility | null>(null)
   const [scheduleDate, setScheduleDate] = useState('')
   const [scheduleHour, setScheduleHour] = useState('9')
   const [scheduleMinute, setScheduleMinute] = useState('00')
@@ -362,7 +379,21 @@ export default function CampaignsPage() {
     }
   }
 
+  useEffect(() => {
+    if (!scheduleTarget) return
+    const controller = new AbortController()
+    api.get<Eligibility>('/api/v1/campaigns/' + scheduleTarget.id + '/recipients/preview', {
+      signal: controller.signal, timeout: 90000,
+    }).then(({ data }) => {
+      if (!controller.signal.aborted) setSchedulePreview(data)
+    }).catch(err => {
+      if (!controller.signal.aborted) setError(getApiError(err))
+    })
+    return () => controller.abort()
+  }, [scheduleTarget])
+
   function scheduleCampaign(campaign: Campaign) {
+    setSchedulePreview(null)
     const parts = new Intl.DateTimeFormat('en-GB', {
       timeZone: 'Asia/Kolkata',
       year: 'numeric',
@@ -371,7 +402,7 @@ export default function CampaignsPage() {
       hour: '2-digit',
       minute: '2-digit',
       hourCycle: 'h12',
-    }).formatToParts(new Date())
+    }).formatToParts(new Date(Date.now() + 5 * 60000))
 
     const part = (type: string) =>
       parts.find((item) => item.type === type)?.value ?? ''
@@ -386,7 +417,7 @@ export default function CampaignsPage() {
   }
 
   async function submitSchedule() {
-    if (!scheduleTarget) return
+    if (!scheduleTarget || !schedulePreview?.eligible_count || saving) return
 
     if (!/^\d{4}-\d{2}-\d{2}$/.test(scheduleDate)) {
       setError('Please enter a valid date.')
@@ -401,7 +432,7 @@ export default function CampaignsPage() {
       return
     }
 
-    if (!Number.isInteger(minute) || minute < 0 || minute > 59) {
+    if (!scheduleMinute || !Number.isInteger(minute) || minute < 0 || minute > 59) {
       setError('Minute must be between 0 and 59.')
       return
     }
@@ -590,7 +621,7 @@ export default function CampaignsPage() {
           <AlertCircle size={17} /> <span>{item.name} &mdash; {item.pause_reason}</span>
         </div>
       ))}
-      {error && (
+      {error && !scheduleTarget && (
         <div className="error-banner">
           <AlertCircle size={17} /> <span>{error}</span>
           <button onClick={() => setError('')} aria-label="Dismiss error"><X size={16} /></button>
@@ -889,6 +920,15 @@ export default function CampaignsPage() {
                 Select a future date and time. All times are India Standard Time (IST, UTC+05:30).
               </p>
 
+              {error && <div className="error-banner" role="alert">{error}</div>}
+              {!schedulePreview && !error && <p role="status">Checking recipient eligibility...</p>}
+              {schedulePreview && (
+                <div className="campaign-schedule-hint" role="status">
+                  <strong>{schedulePreview.eligible_count} of {schedulePreview.total_contacts} contacts eligible now</strong>
+                  {!schedulePreview.total_contacts ? <p>This list is empty. Add contacts before scheduling.</p>
+                    : <ExclusionSummary preview={schedulePreview} />}
+                </div>
+              )}
               <label className="campaign-schedule-date">
                 Date
                 <input
@@ -961,7 +1001,7 @@ export default function CampaignsPage() {
               </div>
 
               <p className="campaign-schedule-hint">
-                Sending starts automatically on the first scheduler check after this time. Recipients are fixed at launch.
+                The scheduler checks once a minute. Eligibility is checked again at launch, so changes to the list or consent can affect who receives the message.
               </p>
 
               <div className="campaign-schedule-actions">
@@ -977,7 +1017,7 @@ export default function CampaignsPage() {
                   type="button"
                   className="primary-button"
                   onClick={() => void submitSchedule()}
-                  disabled={saving}
+                  disabled={saving || !schedulePreview?.eligible_count}
                 >
                   {saving ? 'Scheduling...' : 'Confirm schedule'}
                 </button>
@@ -1010,6 +1050,7 @@ export default function CampaignsPage() {
                   <div><span>Excluded</span><strong>{preview.excluded_count}</strong></div>
                 </div>
                 <h3>Excluded recipients</h3>
+                <ExclusionSummary preview={preview} />
                 {preview.excluded.length === 0 ? (
                   <p className="campaign-muted">No excluded recipients.</p>
                 ) : (
@@ -1028,6 +1069,24 @@ export default function CampaignsPage() {
             ) : analytics ? (
               <div className="campaign-detail-content">
                 <h3>Delivery analytics</h3>
+                {analytics.campaign_status === 'failed' && selected.scheduled_at && analytics.total_deliveries === 0 && (
+                  <div className="campaign-schedule-hint">
+                    <p>No deliveries were recorded. Check the list and WhatsApp consent before scheduling a new draft.</p>
+                    <button className="secondary-button" onClick={() => {
+                      closeDetails()
+                      openCreateForm()
+                      setForm({
+                        name: selected.name.slice(0, 142) + ' (copy)',
+                        description: selected.description || '',
+                        channel_id: selected.channel_id,
+                        contact_list_id: selected.contact_list_id,
+                        provider_account_id: selected.provider_account_id,
+                        template_name: '', template_language: 'en',
+                      })
+                      window.scrollTo({ top: 0 })
+                    }}>Create new draft</button>
+                  </div>
+                )}
                 <div className="campaign-detail-stats">
                   <div><span>Total deliveries</span><strong>{analytics.total_deliveries}</strong></div>
                   <div><span>Accepted</span><strong>{analytics.sent}</strong></div>

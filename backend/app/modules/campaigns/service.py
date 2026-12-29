@@ -9,6 +9,7 @@ from app.schemas.campaign import CampaignCreate
 
 from datetime import datetime, timezone
 from app.schemas.campaign import CampaignSchedule
+from app.modules.campaigns.eligibility import get_campaign_recipient_eligibility
 
 
 def create_campaign(
@@ -162,6 +163,21 @@ def schedule_campaign(
         raise ValueError(
             "Scheduled time must be in the future"
         )
+
+    # Recheck under the schedule endpoint's campaign lock. Launch still evaluates
+    # the audience again so later revocations and suppressions are respected.
+    preview = get_campaign_recipient_eligibility(db, campaign)
+    if not preview["total_contacts"]:
+        raise ValueError("This list is empty. Add contacts before scheduling.")
+    if not preview["eligible_count"]:
+        if any("missing_or_revoked_consent" in row["reasons"] for row in preview["excluded"]):
+            raise ValueError(
+                "No eligible recipients. Check WhatsApp consent in Contacts > Manage consent. "
+                "Only record a verified opt-in for this channel."
+            )
+        raise ValueError("No eligible recipients. Check contact status, phone numbers and suppression.")
+    if scheduled_at <= datetime.now(timezone.utc):
+        raise ValueError("The selected time has passed. Choose a future time.")
 
     campaign.auto_dispatch = True
     campaign.scheduled_at = scheduled_at

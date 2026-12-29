@@ -610,8 +610,9 @@ def test_import_confirmation_rejects_another_users_contact_list(
     assert response.json()["detail"] == "Contact list not found"
 
 
-def test_imported_contact_does_not_imply_whatsapp_consent(
-    client,
+@pytest.mark.parametrize("record_opt_in", [False, True])
+def test_imported_contact_whatsapp_opt_in(
+    client, record_opt_in,
     auth_headers,
     stored_upload,
 ):
@@ -620,7 +621,7 @@ def test_imported_contact_does_not_imply_whatsapp_consent(
         headers=auth_headers,
         json={
             "name": f"Import WhatsApp {uuid.uuid4().hex[:8]}",
-            "channel_type": "messaging",
+            "channel_type": "whatsapp",
             "provider_name": "msg91",
             "capabilities": {},
             "is_active": True,
@@ -676,7 +677,7 @@ def test_imported_contact_does_not_imply_whatsapp_consent(
     confirm_response = client.post(
         f"/api/v1/imports/{upload_id}/confirm",
         headers=auth_headers,
-        json={"confirm": True, **mapping},
+        json={"confirm": True, **mapping, "whatsapp_opt_in_channel_id": channel_id if record_opt_in else None},
     )
     assert confirm_response.status_code == 200, confirm_response.text
     assert confirm_response.json()["created"] == 1
@@ -708,4 +709,10 @@ def test_imported_contact_does_not_imply_whatsapp_consent(
         item for item in consent_response.json()
         if item["channel_id"] == channel_id
     ]
-    assert records == []
+    if not record_opt_in:
+        assert records == []
+        return
+    assert len(records) == 1
+    assert records[0]["status"] == "granted"
+    assert records[0]["source"] == "workspace_confirmed_opt_in"
+    assert records[0]["evidence_reference"].startswith("import:")

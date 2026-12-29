@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 
 class ContactCreate(BaseModel):
+    whatsapp_opt_in_channel_id: UUID | None = None
     full_name: str | None = Field(default=None, max_length=150)
     phone_number: str | None = Field(default=None, max_length=20)
     email: EmailStr | None = None

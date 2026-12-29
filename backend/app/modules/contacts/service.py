@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from app.models.contact import Contact
+from app.models.channel import Channel
 from app.schemas.contact import ContactCreate, ContactUpdate
 
 
@@ -33,6 +34,27 @@ def normalize_phone_number(phone: str | None) -> str | None:
     )
 
 
+def record_new_opt_ins(db, contacts, user_id, channel_id, *, upload_id=None):
+    """Record the operator's confirmation only for newly inserted phone contacts."""
+    if not channel_id:
+        return
+    channel = db.scalar(select(Channel.id).where(
+        Channel.id == channel_id, Channel.user_id == user_id,
+        Channel.is_active.is_(True), func.lower(Channel.channel_type) == "whatsapp",
+    ))
+    if not channel:
+        raise ValueError("Select an active WhatsApp channel in this workspace")
+    db.add_all([
+        ConsentRecord(
+            contact_id=contact.id, channel_id=channel, status="granted",
+            source="workspace_confirmed_opt_in",
+            evidence_reference=f"import:{upload_id}" if upload_id else f"contact:{contact.id}",
+            metadata_json={"recorded_by": str(user_id)},
+        )
+        for contact in contacts if contact.phone_number and contact.is_active
+    ])
+
+
 def create_contact(
     db: Session,
     contact_data: ContactCreate,
@@ -50,9 +72,14 @@ def create_contact(
 
     try:
         db.add(contact)
+        db.flush()
+        record_new_opt_ins(db, [contact], user_id, contact_data.whatsapp_opt_in_channel_id)
         db.commit()
         db.refresh(contact)
         return contact
+    except ValueError:
+        db.rollback()
+        raise
     except IntegrityError:
         db.rollback()
         raise ValueError(

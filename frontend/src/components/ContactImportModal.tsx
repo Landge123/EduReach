@@ -4,6 +4,7 @@ import {
   X, ArrowRight, Users,
 } from 'lucide-react'
 import { api, getApiError } from '../lib/api'
+import WhatsAppOptIn from './WhatsAppOptIn'
 
 interface ContactList {
   id: string
@@ -80,6 +81,7 @@ export default function ContactImportModal({
   onImported,
 }: Props) {
   const fileInput = useRef<HTMLInputElement>(null)
+  const [optIn, setOptIn] = useState('')
   const [file, setFile] = useState<File | null>(null)
   const [upload, setUpload] = useState<UploadResult | null>(null)
   const [preview, setPreview] = useState<PreviewResult | null>(null)
@@ -176,6 +178,7 @@ export default function ContactImportModal({
         { column_mapping: mapping },
       )
 
+      setOptIn('loading')
       setPreview(response.data)
 
       const available = response.data.available_columns || []
@@ -192,7 +195,7 @@ export default function ContactImportModal({
   }
 
   async function confirmImport() {
-    if (!upload || !preview) return
+    if (!upload || !preview || optIn === 'loading') return
 
     if (!window.confirm(
       `Import ${preview.valid_records.toLocaleString('en-IN')} valid contacts? Invalid records and duplicates will be skipped.`,
@@ -206,6 +209,7 @@ export default function ContactImportModal({
         `/api/v1/imports/${upload.id}/confirm`,
         {
           confirm: true,
+          whatsapp_opt_in_channel_id: optIn || null,
           column_mapping: mapping,
           contact_list_id: contactListId || null,
         },
@@ -236,7 +240,7 @@ export default function ContactImportModal({
           <div>
             <span className="eyebrow">AUDIENCE MANAGEMENT</span>
             <h2 id="import-title">Import contacts</h2>
-            <p>Importing contacts does not grant messaging consent. Record each opt-in under Manage consent.</p>
+            <p>Choose the WhatsApp channel once when confirming the import.</p>
           </div>
           <button className="modal-close" onClick={onClose} disabled={busy} aria-label="Close import">
             <X size={19} />
@@ -412,14 +416,15 @@ export default function ContactImportModal({
                   </select>
                 </label>
 
+                <WhatsAppOptIn value={optIn} onChange={setOptIn} />
                 <div className="import-note">
                   <AlertCircle size={16} />
-                  Only valid records will be created. Duplicate phone numbers and invalid records are skipped. Consent is not granted by importing.
+                  Only valid records will be created. Duplicate phone numbers and invalid records are skipped.
                 </div>
 
                 <div className="modal-actions">
                   <button type="button" className="secondary-button" onClick={() => setPreview(null)} disabled={busy}>Back to mapping</button>
-                  <button type="button" className="primary-button" onClick={() => void confirmImport()} disabled={busy || preview.valid_records === 0}>
+                  <button type="button" className="primary-button" onClick={() => void confirmImport()} disabled={busy || optIn === 'loading' || preview.valid_records === 0}>
                     {busy ? 'Importing...' : `Import ${preview.valid_records.toLocaleString('en-IN')} contacts`}
                   </button>
                 </div>

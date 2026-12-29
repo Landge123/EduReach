@@ -14,7 +14,7 @@ from app.models.contact_list import ContactList
 from app.models.contact_list_member import ContactListMember
 from app.models.import_upload import ImportUpload
 from app.models.user import User
-from app.modules.contacts.service import normalize_phone_number
+from app.modules.contacts.service import normalize_phone_number, record_new_opt_ins
 from app.modules.imports.parsers.parser_registry import parse_file
 from app.modules.imports.storage.local_storage import local_storage
 from app.modules.imports.validators.file_validator import validate_uploaded_file
@@ -42,6 +42,7 @@ class PreviewRequest(BaseModel):
 
 
 class ConfirmRequest(BaseModel):
+    whatsapp_opt_in_channel_id: UUID | None = None
     column_mapping: ColumnMapping
     contact_list_id: UUID | None = None
     confirm: bool = True
@@ -489,6 +490,10 @@ def confirm_import(
     try:
         db.add_all(contacts_to_create)
         db.flush()
+        record_new_opt_ins(
+            db, contacts_to_create, current_user.id,
+            payload.whatsapp_opt_in_channel_id, upload_id=upload.id,
+        )
 
         if contact_list:
             db.add_all(
@@ -504,6 +509,9 @@ def confirm_import(
         upload.status = "imported"
         db.commit()
 
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(

@@ -342,8 +342,9 @@ def test_inactive_contact_can_be_reactivated(client, auth_headers, unique_phone)
     assert reactivated.json()["is_active"] is True
 
 
-def test_new_contact_does_not_imply_whatsapp_consent(
-    client,
+@pytest.mark.parametrize("record_opt_in", [False, True])
+def test_new_contact_whatsapp_opt_in(
+    client, record_opt_in,
     auth_headers,
     unique_phone,
 ):
@@ -352,7 +353,7 @@ def test_new_contact_does_not_imply_whatsapp_consent(
         headers=auth_headers,
         json={
             "name": f"Consent WhatsApp {uuid.uuid4().hex[:8]}",
-            "channel_type": "messaging",
+            "channel_type": "whatsapp",
             "provider_name": "msg91",
             "capabilities": {},
             "is_active": True,
@@ -380,6 +381,7 @@ def test_new_contact_does_not_imply_whatsapp_consent(
         json={
             "full_name": "Attested WhatsApp Contact",
             "phone_number": unique_phone,
+            "whatsapp_opt_in_channel_id": channel_id if record_opt_in else None,
         },
     )
     assert contact_response.status_code == 201, contact_response.text
@@ -394,4 +396,10 @@ def test_new_contact_does_not_imply_whatsapp_consent(
         item for item in consent_response.json()
         if item["channel_id"] == channel_id
     ]
-    assert records == []
+    if not record_opt_in:
+        assert records == []
+        return
+    assert len(records) == 1
+    assert records[0]["status"] == "granted"
+    assert records[0]["source"] == "workspace_confirmed_opt_in"
+    assert records[0]["evidence_reference"].startswith("contact:")

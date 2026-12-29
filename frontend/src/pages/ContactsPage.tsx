@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import { api, getApiError } from '../lib/api'
 import ContactImportModal from '../components/ContactImportModal'
+import WhatsAppOptIn from '../components/WhatsAppOptIn'
 
 interface Contact {
   id: string
@@ -51,7 +52,6 @@ function ConsentDialog({ contact, close }: { contact: Contact; close: (notice?: 
   const [channels, setChannels] = useState<ConsentChannel[]>([])
   const [grants, setGrants] = useState<Grant[]>([])
   const [channelId, setChannelId] = useState('')
-  const [reference, setReference] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -85,8 +85,8 @@ function ConsentDialog({ contact, close }: { contact: Contact; close: (notice?: 
         await api.post('/api/v1/consents/contact/' + contact.id + '/channel/' + channel.id + '/revoke')
       } else {
         await api.post('/api/v1/consents/', {
-          contact_id: contact.id, channel_id: channel.id, source: 'documented_opt_in',
-          evidence_reference: reference.trim(),
+          contact_id: contact.id, channel_id: channel.id, source: 'workspace_confirmed_opt_in',
+          evidence_reference: 'contact:' + contact.id,
         })
       }
       close(grant ? 'Consent revoked.' : 'Consent recorded.')
@@ -107,7 +107,6 @@ function ConsentDialog({ contact, close }: { contact: Contact; close: (notice?: 
           <label>Channel
             <select required disabled={busy} value={channelId} onChange={event => {
               setChannelId(event.target.value)
-              setReference('')
               setError('')
             }}>
               <option value="">Select a channel</option>
@@ -117,18 +116,13 @@ function ConsentDialog({ contact, close }: { contact: Contact; close: (notice?: 
           {grant ? <p>Consent recorded via {grant.source}. {grant.evidence_reference}</p> : channel && (
             <>
               <p className="form-hint">Only record consent if this person explicitly opted in to messages from this channel.</p>
-              <label>Evidence reference
-                <input required maxLength={500} value={reference} disabled={busy}
-                  placeholder="Form submission or signed record ID"
-                  onChange={event => setReference(event.target.value)} />
-              </label>
             </>
           )}
           {error && <p role="alert">{error}</p>}
           <div className="modal-actions">
             <button type="button" className="secondary-button" disabled={busy} onClick={() => close()}>Cancel</button>
             <button className="primary-button" disabled={busy || !channel ||
-              (!grant && (!channel.is_active || !contact.is_active || !reference.trim()))}>
+              (!grant && (!channel.is_active || !contact.is_active))}>
               {grant ? 'Revoke consent' : 'Record consent'}
             </button>
           </div>
@@ -139,6 +133,7 @@ function ConsentDialog({ contact, close }: { contact: Contact; close: (notice?: 
 }
 
 export default function ContactsPage() {
+  const [optIn, setOptIn] = useState('')
   const [consentContact, setConsentContact] = useState<Contact | null>(null)
   const [contacts, setContacts] = useState<Contact[]>([])
   const [lists, setLists] = useState<ContactList[]>([])
@@ -230,6 +225,7 @@ export default function ContactsPage() {
 
   function openCreateContact() {
     setEditing(null)
+    setOptIn('loading')
     setContactForm({ full_name: '', phone_number: '', email: '' })
     setShowContactForm(true)
   }
@@ -259,7 +255,7 @@ export default function ContactsPage() {
         await api.patch(`/api/v1/contacts/${editing.id}`, payload)
         setNotice('Contact updated successfully.')
       } else {
-        await api.post('/api/v1/contacts/', payload)
+        await api.post('/api/v1/contacts/', { ...payload, whatsapp_opt_in_channel_id: payload.phone_number ? optIn || null : null })
         setNotice('Contact created successfully.')
       }
       setShowContactForm(false)
@@ -521,10 +517,11 @@ export default function ContactsPage() {
                 <label>Full name<input maxLength={150} value={contactForm.full_name} onChange={event => setContactForm({...contactForm, full_name: event.target.value})} placeholder="Contact name" /></label>
                 <label>Phone number<input maxLength={20} value={contactForm.phone_number} onChange={event => setContactForm({...contactForm, phone_number: event.target.value})} placeholder="+919876543210" /></label>
                 <label>Email address<input type="email" value={contactForm.email} onChange={event => setContactForm({...contactForm, email: event.target.value})} placeholder="name@example.com" /></label>
-                <p className="form-hint">Enter at least one contact method. Use Manage consent after saving. Changing a phone number revokes existing consent.</p>
+                {editing ? <p className="form-hint">Changing a phone number revokes existing consent.</p> :
+                  <WhatsAppOptIn value={optIn} onChange={setOptIn} />}
                 <div className="modal-actions">
                   <button type="button" className="secondary-button" onClick={() => setShowContactForm(false)}>Cancel</button>
-                  <button className="primary-button" disabled={saving}>{saving ? 'Saving...' : 'Save contact'}</button>
+                  <button className="primary-button" disabled={saving || (!editing && optIn === 'loading')}>{saving ? 'Saving...' : 'Save contact'}</button>
                 </div>
               </form>
             )}
